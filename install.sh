@@ -21,6 +21,9 @@
 #     --build-net         build madalean-net from net/ with the local Go (must give the pinned SHA-256)
 #     --port N --remote-port N   listeners written into the unit (default 11500 / 11501)
 #     --serve-args "…"    extra arguments for `madalean serve` in the unit (e.g. "--demo" for tests)
+#     --now               restart the server at once even if it is working on jobs (they are interrupted, then
+#                         resumed at its next start); default: wait for them (countdown), then report if still busy
+#     --wait-minutes N    how long to wait for running jobs before giving up the restart (default 30)
 #   Assistant (S-AL, docs/INSTALL.md): in a terminal, install.sh first checks the machine (hardware, SageMath, TeX Live,
 #   Python, elan, Ollama, Tailscale…), shows a recommended plan and lets you accept it or change each item.
 #     --yes | -y          no question: the defaults (also when stdin/stdout is not a terminal) — 2.0.0 behaviour
@@ -37,7 +40,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="${MADALEAN_HOME:-$HOME/.local/share/madalean}"
 CONFIG_DIR="$HOME/.config/madalean"; CACHE_DIR="$HOME/.cache/madalean"; UNIT=madalean
 SYSTEMD=1; DESKTOP=1; VARIANT=auto; OFFLINE=""; MODELS=1; WORKSPACES=1; BUILD_WS=0; BUILD_NET=0
-PORT=11500; RPORT=11501; SERVE_ARGS=""
+PORT=11500; RPORT=11501; SERVE_ARGS=""; RESTART_NOW=0; RESTART_WAIT_MIN=30
 YES=0; ASSIST=auto; PLAN_IN=""; DRY=0; SETS=()
 while [ $# -gt 0 ]; do case "$1" in
   --prefix) shift; PREFIX="${1:?}" ;;
@@ -56,6 +59,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --port) shift; PORT="${1:?}" ;;
   --remote-port) shift; RPORT="${1:?}" ;;
   --serve-args) shift; SERVE_ARGS="${1:-}" ;;
+  --now) RESTART_NOW=1 ;;
+  --wait-minutes) shift; RESTART_WAIT_MIN="${1:?}" ;;
   -y|--yes) YES=1 ;;
   --assistant) ASSIST=1 ;;
   --plan) shift; PLAN_IN="$(cd "$(dirname "${1:?}")" && pwd)/$(basename "$1")" ;;
@@ -63,10 +68,11 @@ while [ $# -gt 0 ]; do case "$1" in
   --models) shift; SETS+=(--set "models=${1:?}") ;;
   --sage) shift; SETS+=(--set "sage=${1:?}") ;;
   --tex) shift; SETS+=(--set "tex=${1:?}") ;;
-  -h|--help) sed -n 2,35p "$0"; exit 0 ;;
+  -h|--help) sed -n 2,38p "$0"; exit 0 ;;
   *) echo "Option inconnue : $1 (voir --help)"; exit 2 ;;
 esac; shift; done
 [[ "$UNIT" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "Nom d'unité invalide : $UNIT"; exit 2; }
+[[ "$RESTART_WAIT_MIN" =~ ^[0-9]+$ ]] || { echo "--wait-minutes : nombre de minutes attendu"; exit 2; }
 step() { printf '\n==> %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -270,6 +276,38 @@ else
   echo "(ignoré : --no-models)"
 fi
 
+# ------------------------------------------------------------------ restart safety (S-BM, D72)
+# Never restart the server under running jobs: wait for them with a countdown (--wait-minutes, default 30), then report
+# clearly; --now restarts at once (the server records the interrupted jobs and resumes them at its next start).
+RESTART_SKIPPED=0
+running_jobs() {      # jobs the running server works on now; -1 when it cannot be asked (down, old, unreachable)
+  local out
+  out="$(curl -fs --max-time 5 "http://127.0.0.1:$PORT/api/jobs" 2>/dev/null)" || { echo -1; return 0; }
+  printf '%s' "$out" | "${PY:-python3}" -c 'import json, sys
+try:
+    print(len(json.load(sys.stdin).get("active") or []))
+except Exception:
+    print(-1)' 2>/dev/null || echo -1
+}
+wait_for_jobs() {     # 0: restart now; 1: still busy after the wait
+  [ "$RESTART_NOW" = 1 ] && return 0
+  systemctl --user is-active --quiet "$UNIT.service" 2>/dev/null || return 0
+  local n left=$(( RESTART_WAIT_MIN * 60 ))
+  n="$(running_jobs)"
+  [ "$n" -le 0 ] 2>/dev/null && return 0
+  echo "Le serveur travaille sur $n tâche(s) : redémarrage dès qu'elles sont finies (--now : tout de suite,"
+  echo "elles reprendront après le redémarrage)."
+  while [ "$left" -gt 0 ]; do
+    printf '\r  attente : %02d:%02d restantes, %s tâche(s) en cours   ' $(( left / 60 )) $(( left % 60 )) "$n"
+    sleep 10
+    left=$(( left - 10 ))
+    n="$(running_jobs)"
+    if [ "$n" -le 0 ] 2>/dev/null; then echo; echo "Tâches terminées : redémarrage."; return 0; fi
+  done
+  echo
+  return 1
+}
+
 # ------------------------------------------------------------------ systemd user unit
 step "7/9 Service ($UNIT.service)"
 UNIT_FILE="$HOME/.config/systemd/user/$UNIT.service"
@@ -280,7 +318,14 @@ if [ $SYSTEMD = 1 ] && have systemctl; then
   record "$UNIT_FILE"
   systemctl --user daemon-reload
   systemctl --user enable "$UNIT.service" >/dev/null 2>&1 || true
-  systemctl --user restart "$UNIT.service" && echo "Service $UNIT actif." || echo "⚠️  systemctl --user indisponible."
+  if wait_for_jobs; then
+    systemctl --user restart "$UNIT.service" && echo "Service $UNIT actif." || echo "⚠️  systemctl --user indisponible."
+  else
+    RESTART_SKIPPED=1
+    echo "⚠️  Serveur NON redémarré : il travaille encore sur $(running_jobs) tâche(s). La nouvelle version sera active"
+    echo "   au prochain redémarrage : systemctl --user restart $UNIT.service (les tâches interrompues reprennent"
+    echo "   d'elles-mêmes), ou relancez ce script avec --now."
+  fi
 else
   echo "(service non installé : lancez $APP/bin/madalean serve)"
 fi

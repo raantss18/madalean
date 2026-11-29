@@ -8,13 +8,18 @@ import json
 import math
 import re
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ._util import now, read_json, write_private
 
 KEY_REFUSED_PAUSE = 12 * 3600.0
 CREDIT_PAUSE = 12 * 3600.0
+# S-BM (D72): a model too slow for a role (no first token in 90 s, no Lean check in N minutes) leaves that role for a
+# while, then comes back; the weight fades (half-life 2 days) so an old slowness is forgotten
+SLOW_BASE = 1800.0               # first mark: 30 min out of the role, doubled per recent mark, at most 12 h
+SLOW_MAX = 12 * 3600.0
+SLOW_HALF_LIFE = 2 * 86400.0
 
 
 @dataclass
@@ -26,6 +31,8 @@ class ModelState:
     total: float = 0.0        # exponentially decayed attempts
     lat: float = 0.0          # S-AB: seconds to the first visible text of a successful call (moving average; 0 = unknown)
     lat_n: int = 0            # number of latency samples
+    slow: dict = field(default_factory=dict)   # S-BM: role -> {"w": decayed marks, "t": last mark, "until": unix s,
+                                               #        "why": first_token | no_step}
 
 
 def context_too_long(status: int, message: str) -> bool:
@@ -195,6 +202,31 @@ class States:
             st.lat = round(st.lat * (1.0 - w) + seconds * w, 3)
             st.lat_n += 1
             self._save()
+
+    def mark_slow(self, key: str, role: str, why: str, waited: float = 0.0) -> float:
+        """S-BM (D72): `key` was too slow for `role` (never a mathematical failure, never a provider pause): out of that
+        role until the returned unix time. A first-token stall is also a latency sample (≥ the time waited)."""
+        t = now()
+        with self._lock:
+            st = self.models.setdefault(key, ModelState())
+            cur = st.slow.get(role) or {}
+            w = float(cur.get("w") or 0.0) * 0.5 ** (max(0.0, t - float(cur.get("t") or t)) / SLOW_HALF_LIFE) + 1.0
+            until = t + min(SLOW_MAX, SLOW_BASE * 2 ** (min(w, 6.0) - 1.0))
+            st.slow[role] = {"w": round(w, 3), "t": t, "until": until, "why": why}
+            self._save()
+        if why == "first_token" and waited > 0:
+            self.record_latency(key, waited)
+        return until
+
+    def slow_of(self, key: str, role: str) -> tuple[float, bool]:
+        """(decayed weight of the slowness marks for this role, still out of the role now)."""
+        s = self.models.get(key)
+        cur = (s.slow.get(role) if s else None) or {}
+        if not cur:
+            return 0.0, False
+        t = now()
+        w = float(cur.get("w") or 0.0) * 0.5 ** (max(0.0, t - float(cur.get("t") or t)) / SLOW_HALF_LIFE)
+        return w, float(cur.get("until") or 0.0) > t
 
     def clear(self) -> None:
         with self._lock:

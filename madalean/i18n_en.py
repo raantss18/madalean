@@ -1669,4 +1669,21 @@ EN.update({
         "Problem handed back ({reason}). DEAD END note posted for the team.",
     "Problème rendu ({reason}). Note DEAD END préparée, non publiée (réglage « Publier des notes » désactivé).":
         "Problem handed back ({reason}). DEAD END note prepared, not posted (the “post notes” setting is off).",
+    # S-BM (D72): plan first, slow models, restart safety
+    "Modèle trop lent, remplacé : {why}": "Model too slow, replaced: {why}",
+    "aucun mot en {s} s": "no word in {s} s",
+    "aucune vérification Lean en {m} min": "no Lean check in {m} min",
+    "Découpage proposé par {name} refusé par Lean : {why}": "Cut proposed by {name} refused by Lean: {why}",
+    "Découpage d'abord, par {name} : {n} lemmes acceptés par Lean ({k} prouvés directement). {what}":
+        "Cut first, by {name}: {n} lemmas accepted by Lean ({k} proved at once). {what}",
+    "Découpage réparé par {name} : {n} lemmes acceptés par Lean ({k} déjà prouvés). {what}":
+        "Cut repaired by {name}: {n} lemmas accepted by Lean ({k} already proved). {what}",
+    "Découpage d'abord : aucun découpage accepté par Lean.": "Cut first: no cut accepted by Lean.",
+    "Découpage d'abord ({model}) : {n} lemmes.": "Cut first ({model}): {n} lemmas.",
+    "Interrompu par une mise à jour ou un redémarrage du serveur.":
+        "Interrupted by an update or a restart of the server.",
+    "Reprise automatique après une mise à jour ou un redémarrage du serveur.":
+        "Resumed automatically after an update or a restart of the server.",
+    "Interrompu par une mise à jour ou un redémarrage du serveur : relancez quand vous voulez.":
+        "Interrupted by an update or a restart of the server: start it again whenever you like.",
 })

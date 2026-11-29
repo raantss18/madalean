@@ -278,6 +278,9 @@ def report(pipe, job, d) -> tuple[str, dict]:
                              pattern=msg(PATTERNS[s["pattern"]])["text"], k=s["k"], n=s["n"])["text"])
         elif s["what"] == "search":
             tried.append(msg("Recherche par lemmes : {n} vérifiés, {m} ouverts.", n=s["n"], m=s["left"])["text"])
+        elif s["what"] == "plan_first":
+            from .planfirst import report_line
+            tried.append(report_line(s))
         elif s["what"] == "models":
             tried.append(msg("Essais directs : {models} ({n} essais).", models=", ".join(s["models"]), n=s["n"])["text"])
     if status_of(d) and not search_allowed(job, d):

@@ -147,6 +147,13 @@ Cas d'échec réel : « le nombre chromatique du plan est 6 » (dossier 20261124
    validation toujours demandée (sens puis énoncé Lean), « Mal compris », deux traductions, refus des énoncés vides
 2. ✅ (S-BH, interface ; à essayer avec le vrai serveur S-BG) Fil unique chronologique + volet, parties séparables, « En ce moment » toujours exact (S-BH)
 3. ⚠️ Mieux prouver et apprendre de ses échecs (S-BI, D67 ; fait et testé avec des modèles simulés et le vrai Lean ; reste : mesurer avec de vrais modèles, « Mal compris » vers les leçons de preuve, liens cliquables des lemmes dans le rapport, `have` sous `obtain` / puces)
+4. ⚠️ Prouver mieux les cibles difficiles (S-BM, D72, branche `plan-first` ; fait et testé avec des modèles simulés et
+   le vrai Lean) : découpage d'abord par Claude Sonnet (sinon le meilleur modèle gratuit qui raisonne), vérifié par
+   Lean et réparé, lemmes prouvés par les modèles gratuits, pas de renfort payant ensuite ; modèle trop lent (90 s sans
+   un mot, 3 min sans vérification Lean) remplacé et écarté du rôle un temps ; redémarrage : tâches « interrompues »,
+   reprises au démarrage, install.sh attend la fin des tâches (`--now` pour forcer). Reste : mesurer avec de vrais
+   modèles (qualité et coût d'un découpage Sonnet, seuils 90 s / 3 min chez les vrais fournisseurs), un vrai
+   redémarrage systemd pendant une preuve
 Deux sessions au plus en même temps (quota).
 
 ### « Attaque » : problèmes ouverts de Left to Solve (28/11, D69 contrat docs/ATTACK.md)

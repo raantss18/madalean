@@ -1654,3 +1654,28 @@
   failure keeps the old; loop: off, setup, counterexample to PR, known problem through the pipeline at priority 2 in
   the day's group with a suspect brief withheld, restart, stop, budget, user jobs, notes only when allowed). Untested:
   the live desk, the real 5–10 GB workspace, real models.
+
+## D72 — Prove better on hard targets: plan first, slow models out, restarts that resume (S-BM, 2026-11-29)
+- Evidence: dossier 20261125-063144-8850 « sept couleurs » and the « LTS · Erdős … » dossiers of 2026-11-28: free
+  Nemotron needed ≈ 8–20 min per agent step (2–3 steps in 23 min), « Découpage en lemmes : 0 vérifiés », Claude Opus
+  entered only at the end of 20–40-min tournaments, nothing proved; « Arrêté à votre demande » written by a restart.
+- **Plan first** (docs/BRAIN.md §25, `pipeline/planfirst.py`): before any tournament, when automation did not close the
+  target, the conductor's new decision `cut` — Claude Sonnet within the request's cap, else the best free reasoning
+  model — writes one track of lemmas + combination; the proof plan's gate (D31) accepts it; one repair with Lean's
+  errors, one more with what the free provers left; free one-shots prove the lemmas in the bounded reasoned search
+  (≤ 40 % of the stage's wall time, deducted from the tournament's). No paid reinforcement round after a cut.
+- **Slow models**: 90 s without a token or `agent_step_minutes` (3) without a Lean check stops the attempt; not a
+  mathematical failure; marked slow per role in the brain's state with decay; the router and the pool use it, the
+  measured latency of long roles too.
+- **Restarts**: `active-jobs.json`; a shutdown interrupts (« Interrompu par une mise à jour ou un redémarrage du
+  serveur. »), the next start resumes a person's idle, ungated job on the same run; install.sh waits for running jobs
+  (countdown, `--now`, `--wait-minutes`), else reports and does not restart.
+- Rejected: Opus as the planner (cost, and the Sonnet tier was asked for); Claude proving lemmas (brute force, unbounded
+  agent tokens); asking the cap question for a cut (an unattended attack job would wait 10 min); several tracks per
+  cut (one Lean compile, one idea, repaired with feedback, keeps the paid call small); restarting from the job's first
+  stage (gates already answered stay answered, but finished stages are not redone: the stages left are recorded);
+  resuming the attack's jobs here (the attack re-leases its own problems); killing a slow model at the first long Lean
+  check (Lean's time is not the model's).
+- Verified with fixtures only (scripted models, real Lean 4.9): `tests/test_plan_first.py`. Unverified with real
+  models: Sonnet's cut quality and cost per cut, whether free models prove its lemmas, the 90 s / 3 min thresholds on
+  real providers (some stream nothing before a long answer: they are now replaced), a real `systemctl` restart.

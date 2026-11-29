@@ -863,3 +863,53 @@ stored cut first, else one split proposed by a model) → rounds of other models
 - Fixtures (scripted models, real Lean 4.9, `pytest -s tests/test_prove_better.py | grep MEASURE`), before → after:
   conjunction: not proved, 13 model runs → proved, 1 agent run (+ model proofs of the parts); reuse of a `have`: not proved, 13 →
   proved, 2; unprovable: 13 runs → 5. They show the mechanisms, not a success rate.
+
+## 25. Plan first, slow models out, restart safety (session S-BM, DECISIONS D72)
+
+Evidence (real runs 2026-11-25 « sept couleurs » and the « LTS · Erdős … » dossiers of 2026-11-28): a free reasoning
+model (Nemotron 3 Ultra) needed 8–20 min per agent step, the split asked after round 0 came too late (« Découpage en
+lemmes : 0 vérifiés »), Claude Opus only entered for the last minutes of 20–40-min tournaments, nothing was proved;
+a server restart wrote « Arrêté à votre demande » in the dossiers it interrupted.
+
+Order of one proof stage now: certificate / Mathlib-first → `decompose.split` (syntax) → **plan first**
+(`pipeline/planfirst.py`) → tournament (round 0, the reasoned search between rounds, races) → conductor correction.
+
+- **Plan first** (setting `plan_first`, on): when the reasoned search can run (real Lean, the problem graph, not a lemma
+  of the user's own plan, online) and the graph has no cut yet, the planner writes ONE track of 2–5 lemmas and its
+  combination (the proof plan's prompt `analyse_messages`). The planner is the conductor's new decision `cut`: Claude
+  **Sonnet only** among the Claude models (`CUT_TIERS`; thinking on), within the request's cap — never the cap
+  question (`ask_cap=False`: a cut is a help, the free chain goes on) — then the best free reasoning conductors; with
+  no conductor at all (setting off), one completion of the router's best free model for « prove ». The cut is gated by
+  the proof plan's own gate (`Planner._prepare_tracks` / `_gate` / `_closers`: lemma statements compile, the
+  combination compiles with the lemmas assumed, equivalence probes refuse a lemma that restates the target, cheap
+  closers prove the obvious ones). A refused cut goes back once to the planner with Lean's errors (repair). Accepted:
+  its lemmas are seeded in the problem graph under the goal (a lemma already in the graph keeps its node and name), and
+  the bounded reasoned search (`BUDGETS`, ≤ 40 % of `tournament_max_minutes`) proves them with the free models'
+  one-shots, then compiles the combination strictly. When lemmas stay open, the planner gets one more repair with what
+  the provers left (proved lemmas to keep, Lean's last error on the others). The tournament then gets the rest of the
+  wall time (the stage keeps its cap), with the cut and the blackboard; **no paid reinforcement round after a cut**
+  (the paid model plans and repairs, it does not brute-force). Spending: the hook's scope (`dossier:job`) and the
+  inherited spend group (the attack's day) as for every call.
+- **Slow models** (`runner.SlowWatch` around each agent attempt): no model token (text, thinking, tool call — not
+  Madalean's own info lines) within `agent_first_token_s` (90 s), or no completed step — a Lean check; the check's own
+  time is not counted — within `agent_step_minutes` (3): the attempt is cancelled, reported « Modèle trop lent,
+  remplacé », counted as « unavailable » (the tournament refills the slot with the next untried model, the
+  leaderboard records no mathematical failure). `States.mark_slow(key, role)`: out of that role 30 min, doubled per
+  recent mark up to 12 h, the marks fading with a 2-day half-life; a first-token stall is also a latency sample. The
+  router (`slow_penalty`, long roles only): −0.5 while out, −0.1 per recent mark (≤ 0.3), and a measured time to first
+  text above 30 s costs up to −0.15 at 120 s. The tournament pool leaves out a model that is out (unless chosen).
+- **Restart safety**: the orchestrator keeps `<config>/active-jobs.json` (jobs running, with the stages left).
+  `shutdown()` (SIGTERM: a restart, an update) marks the jobs « Interrompu par une mise à jour ou un redémarrage du
+  serveur. » (job error `interrupted`), never « Arrêté à votre demande ». At the next start (2 s after), a person's job
+  whose dossier is idle and has no pending gate starts again on the same run (« Reprise automatique … »); automatic
+  ones and the attack's (priority 2: the attack re-leases its own problems) get « … relancez quand vous voulez ». A
+  crash leaves the file as written at the last submit: the same resume. `install.sh` asks the running server
+  (`GET /api/jobs` on the local listener) and waits with a countdown (`--wait-minutes`, 30) before restarting; still
+  busy → no restart, said clearly with the command; `--now` restarts at once. The in-app updater already restarts only
+  at a quiet moment; it now re-checks after its one-second notice.
+- Fixtures (scripted models, real Lean 4.9; `pytest -s tests/test_plan_first.py | grep MEASURE`), before → after:
+  ∃ x : ℝ, 0 < x ∧ x² = 2: not proved, 4 agent runs, stop no_progress → proved with 0 agent runs (14 s with the
+  scripted Sonnet cut and its repair, 11 s with the free planner); a model that never writes: proof after 30 s (the
+  agent's own limit) → 2 s; a model that thinks without checking: → 3 s; a restart: the interrupted proof resumed and
+  proved 2.5 s after the new start. They show the mechanisms, not a success rate; nothing here was measured with real
+  models.

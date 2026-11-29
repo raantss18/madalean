@@ -1238,6 +1238,9 @@ async def auto_step(ctx, rs: "Research") -> str | None:
     if su.state.get("pending_restart") and running_from(su):
         ctx.publish("selfupdate.status", {"selfupdate": selfupdate_status(rs), "restarting": True})
         await asyncio.sleep(1)
+        if not quiet(ctx):                 # S-BM (D72): a job started meanwhile — never restart under it
+            ctx.publish("selfupdate.status", {"selfupdate": selfupdate_status(rs), "restarting": False})
+            return None
         su.restart()
         return "restart"
     return None

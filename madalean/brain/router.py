@@ -19,6 +19,29 @@ _PRO = re.compile(r"(^|[-/ ])pro($|[-/ ])|argon|carbon|neon", re.I)
 # S-AB, interactive transcription: measured time to first visible text decides much of the order (≤ 1.5 s → +0.20,
 # ≥ 12 s → −0.30, linear between); unknown latency → name heuristics (thinking / Pro-class models −0.10)
 LAT_GOOD, LAT_BAD, LAT_PLUS, LAT_MINUS = 1.5, 12.0, 0.20, 0.30
+# S-BM (D72), long stages (prove, formalize, understand): only a very long measured wait counts (≥ 30 s → 0, 120 s →
+# −0.15); a model marked too slow for the role loses 0.5 while it is out, plus up to 0.3 from its recent marks
+LONG_LAT_FROM, LONG_LAT_TO, LONG_LAT_MINUS = 30.0, 120.0, 0.15
+SLOW_OUT, SLOW_PER_MARK, SLOW_MAX_MARKS = 0.5, 0.1, 0.3
+
+
+def slow_penalty(states: States, key: str, role: str, transcribe: bool) -> tuple[float, str]:
+    """S-BM (D72): what slowness costs a model for a long role (0 for the interactive ones, ranked by latency)."""
+    if transcribe:
+        return 0.0, ""
+    pen, parts = 0.0, []
+    lat = states.latency(key)
+    if lat is not None and lat > LONG_LAT_FROM:
+        p = LONG_LAT_MINUS * min(1.0, (lat - LONG_LAT_FROM) / (LONG_LAT_TO - LONG_LAT_FROM))
+        pen += p
+        parts.append(f"measured {lat:.0f} s to first text -{p:.2f}")
+    slow_of = getattr(states, "slow_of", None)
+    w, out = slow_of(key, role) if slow_of else (0.0, False)
+    if w > 0.05 or out:
+        p = (SLOW_OUT if out else 0.0) + min(SLOW_MAX_MARKS, SLOW_PER_MARK * w)
+        pen += p
+        parts.append(("too slow for this role (paused) " if out else "recently too slow for this role ") + f"-{p:.2f}")
+    return pen, ", ".join(parts)
 
 
 def latency_bonus(latency: float | None, m: Model) -> tuple[float, str]:
@@ -129,6 +152,11 @@ def rank(cat_: Catalogue, states: States, role: str, *, messages: list[dict] | N
         if role in SUITED_ROLES and not chosen(m) and unsuitable_reason(m):
             continue                          # D65: never understands, translates, judges or proves (unless chosen)
         s, why = score_model(m, cat, cat2, fast, states, paid_first, transcribe, lat_weight)
+        if not m.local and not chosen(m):
+            pen, pwhy = slow_penalty(states, m.key, role, transcribe)
+            if pwhy:
+                s -= pen
+                why += ", " + pwhy
         if role in FORMAL_ROLES and not chosen(m):
             unfit = unfit_reason(m)
             if unfit and role != "route":

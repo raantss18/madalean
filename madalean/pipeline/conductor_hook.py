@@ -57,6 +57,7 @@ class NullHook:
     def hint(self, kind: str) -> str: return ""
     def lead(self, contestants: list) -> list: return contestants
     def cards(self, role: str, messages: list[dict]) -> list[dict]: return messages
+    async def cut(self, user: str, attempt: int = 0): return None
 
 
 def hook_of(job) -> "Hook | NullHook":
@@ -149,14 +150,16 @@ class Hook:
             self.job.conductor["fallback"] = ch.name
 
     async def _decide(self, decision: str, kind: str, user: str, schema: dict, *, attempt: int = 0,
-                      deadline: float | None = None) -> cmod.Reply | None:
-        """One decision of the conductor within the request's budget; None when nobody could answer."""
+                      deadline: float | None = None, ask_cap: bool = True) -> cmod.Reply | None:
+        """One decision of the conductor within the request's budget; None when nobody could answer. `ask_cap`
+        False: a Claude call the request's cap cannot pay is skipped without asking the user (the free chain goes
+        on)."""
         tok = spend.SPEND_SCOPE.set(self.scope)
         try:
             r = await self.c.ask(decision, kind=kind, user=user, schema=schema, difficulty=self.difficulty,
                                  mode=self.job.mode, scope=self.scope, features=self.features,
                                  ws=await self._ws_of(), attempt=attempt, claude=self.claude and not self.declined,
-                                 deadline=deadline, on_cap=self._on_cap, on_try=self._on_try)
+                                 deadline=deadline, on_cap=self._on_cap if ask_cap else None, on_try=self._on_try)
         except cmod.NoConductor as e:
             log.info("job %s: no conductor for %s: %s", self.job.id, decision, "; ".join(e.tried)[:400])
             return None
@@ -436,6 +439,17 @@ class Hook:
                 job.plan = ([{"stage": "notes"}] if s.statement_notes else []) + \
                     [{"stage": "proof"}, {"stage": "explanation"}]
             return
+
+    async def cut(self, user: str, attempt: int = 0) -> cmod.Reply | None:
+        """S-BM (D72): the decomposition of the target, written before any tournament (Claude Sonnet within the
+        request's cap, else the best free reasoning conductor). Never asks the user about the cap: a cut is a help."""
+        if self.plan_task is not None and not self.plan_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self.plan_task), PLAN_WAIT)   # the difficulty, the features
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                pass
+        return await self._decide("cut", "cut", user, cmod.CUT_SCHEMA, attempt=attempt,
+                                  deadline=time.monotonic() + 240, ask_cap=False)
 
     async def recover(self, stage: str, failed) -> bool:
         """A failure the conductor may correct: no proof found. True when a Lean-verified proof was recorded."""
