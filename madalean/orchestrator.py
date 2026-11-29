@@ -9,7 +9,9 @@ parent is retried automatically (proof + explanation) with the proven children g
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from pathlib import Path
 
 from . import repo
 from .dossiers import PHASE_OF_STAGE, Dossier
@@ -21,6 +23,10 @@ from .slots import CURRENT_JOB, CURRENT_PRIORITY
 
 log = get("orchestrator")
 KEEP_FINISHED = 200
+ACTIVE_FILE = "active-jobs.json"   # S-BM (D72): jobs running now — read by install.sh, resumed after a restart
+INTERRUPTED = "Interrompu par une mise à jour ou un redémarrage du serveur."
+RESUMED = "Reprise automatique après une mise à jour ou un redémarrage du serveur."
+NOT_RESUMED = "Interrompu par une mise à jour ou un redémarrage du serveur : relancez quand vous voulez."
 
 
 class DossierBusy(Exception):
@@ -30,6 +36,8 @@ class DossierBusy(Exception):
 
 
 class Orchestrator:
+    RESUME_DELAY = 2.0                                        # seconds after the start before resuming (D72)
+
     def __init__(self, ctx, history: JobHistory):
         self.ctx = ctx
         self.history = history
@@ -41,6 +49,96 @@ class Orchestrator:
         ctx.slots.on_wait = self._on_wait
         self._now: dict[str, str] = {}                        # last `dossier.now` sent, per dossier (S-BG)
         repo.NOW[:] = [self.now_of]
+        self.stopping = False                                 # S-BM: shutdown in progress (restart / update)
+        self._interrupted: dict[str, dict] = {}               # job id → what to resume (written at shutdown)
+
+    # ------------------------------------------------------------ restart safety (S-BM, D72)
+    def _active_path(self) -> Path | None:
+        paths = getattr(self.ctx, "paths", None)
+        return Path(paths.config) / ACTIVE_FILE if paths is not None and getattr(paths, "config", None) else None
+
+    @staticmethod
+    def _resume_row(job: Job) -> dict:
+        """What a restart needs to start the job again: the stages not finished yet, from the running one on."""
+        running = [job.stage, *job.stages] if job.stage else list(job.stages)
+        plan = [dict(p) for p in job.plan]
+        seen = {p.get("stage") for p in plan}
+        for st in reversed([x for x in dict.fromkeys(running) if x and x not in seen and x != "statement_gate"]):
+            plan.insert(0, {"stage": st})
+        return {"id": job.id, "dossier_id": job.dossier_id, "plan": plan, "mode": job.mode, "strategy": job.strategy,
+                "user": job.user, "gates": job.gates, "run": job.run, "priority": getattr(job, "priority", 0),
+                "started": job.started or job.created}
+
+    def _write_active(self) -> None:
+        p = self._active_path()
+        if p is None:
+            return
+        rows = {j.id: self._resume_row(j) for j in self.jobs.values() if j.active}
+        rows.update(self._interrupted)
+        try:
+            from .config import atomic_write_text
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(p, json.dumps({"t": time.time(), "jobs": list(rows.values())}, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 (never breaks a job)
+            log.exception("could not write %s", p)
+
+    def resumable(self, row: dict) -> str:
+        """'' when an interrupted job may start again by itself, else why not (D72): a person's job (not the
+        background attack, which re-leases its own problems), its dossier still there, idle, no question pending."""
+        from .pipeline import gates as G
+        d = self.ctx.repo.get(str(row.get("dossier_id") or ""))
+        if d is None:
+            return "missing"
+        if not row.get("user") or int(row.get("priority") or 0) >= 2:
+            return "not_user"
+        if self.active_for(d.id) is not None:
+            return "busy"
+        if G.pending(d) is not None:
+            return "gate"
+        if not [p for p in row.get("plan") or [] if isinstance(p, dict) and p.get("stage")]:
+            return "nothing_left"
+        return ""
+
+    async def resume_interrupted(self) -> list[Job]:
+        """At start: the jobs a restart (or a crash) interrupted. A person's jobs start again when the gate allows;
+        the others get a clear line in their dossier."""
+        p = self._active_path()
+        if p is None or not p.is_file():
+            return []
+        try:
+            rows = json.loads(p.read_text("utf-8")).get("jobs") or []
+        except (OSError, ValueError):
+            rows = []
+        try:
+            p.unlink()
+        except OSError:
+            pass
+        out = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            why = self.resumable(row)
+            d = self.ctx.repo.get(str(row.get("dossier_id") or ""))
+            if why == "missing" or d is None:
+                continue
+            try:
+                if why:
+                    if why != "busy":
+                        await self.pipeline.event(d, None, "info", NOT_RESUMED)
+                    continue
+                await self.pipeline.event(d, None, "info", RESUMED)
+                job = self.submit(d.id, row["plan"], mode=row.get("mode"), strategy=row.get("strategy"),
+                                  user=True, gates=bool(row.get("gates")), run=str(row.get("run") or ""),
+                                  priority=int(row.get("priority") or 0))
+                job.resumed_from = str(row.get("id") or "")
+                out.append(job)
+            except DossierBusy:
+                pass
+            except Exception:  # noqa: BLE001
+                log.exception("could not resume job %s", row.get("id"))
+        if out:
+            log.info("resumed %d interrupted job(s)", len(out))
+        return out
 
     # ------------------------------------------------------------ queries
     def active(self) -> list[Job]:
@@ -114,6 +212,7 @@ class Orchestrator:
         self.by_dossier[dossier_id] = job.id
         self.tasks[job.id] = asyncio.create_task(self._run(job), name=f"job-{job.id}")
         self._trim()
+        self._write_active()
         self.ctx.publish_job(job)
         log.info("job %s submitted for %s: %s (%s)", job.id, dossier_id, [p.get("stage") for p in plan], job.mode)
         return job
@@ -135,10 +234,17 @@ class Orchestrator:
         return await self.cancel(j.id) if j else False
 
     async def shutdown(self) -> None:
+        """A restart or an update (SIGTERM): the running jobs are interrupted — not « stopped at your request » —
+        and recorded in `active-jobs.json` to be resumed at the next start (D72)."""
+        self.stopping = True
+        for j in self.active():
+            self._interrupted[j.id] = self._resume_row(j)
+        self._write_active()
         for t in list(self.tasks.values()):
             t.cancel()
         if self.tasks:
             await asyncio.wait(list(self.tasks.values()), timeout=10)
+        self._write_active()
 
     # ------------------------------------------------------------ internals
     def _on_wait(self, owner: str, resource: str, waiting: bool) -> None:
@@ -184,8 +290,9 @@ class Orchestrator:
             await self.pipeline.run(job)
             job.state = "failed" if job.error else "done"
         except asyncio.CancelledError:
-            job.state, job.error = "cancelled", "cancelled"
-            job.summary = msg("Arrêté à votre demande.")
+            why = INTERRUPTED if self.stopping else "Arrêté à votre demande."
+            job.state, job.error = "cancelled", "interrupted" if self.stopping else "cancelled"
+            job.summary = msg(why)
             for a in job.attempts:
                 if a.status in ("generating", "compiling"):
                     a.status = "cancelled"
@@ -193,7 +300,7 @@ class Orchestrator:
                 if d.status in ("translating", "proving"):
                     d.status = "proved" if d.proof_is_current else "stopped"
                 try:
-                    await self.pipeline.event(d, job, "info", "Arrêté à votre demande.")
+                    await self.pipeline.event(d, job, "info", why)
                 except Exception:  # noqa: BLE001
                     log.exception("could not record the cancellation")
         except Exception as e:  # noqa: BLE001
@@ -224,6 +331,10 @@ class Orchestrator:
                 self.ctx.slots.release_all(owner)
             if self.by_dossier.get(job.dossier_id) == job.id:
                 del self.by_dossier[job.dossier_id]
+            if self.stopping and job.state != "cancelled":
+                self._interrupted.pop(job.id, None)      # it finished on its own before the stop reached it
+            if not self.stopping:
+                self._write_active()
             # S-AO (D47): a dossier re-run many times gets its history compacted here, when no job holds an index
             dd = self.ctx.repo.get(job.dossier_id)
             if dd is not None and self.active_for(job.dossier_id) is None and hasattr(self.ctx.repo, "compact"):

@@ -40,6 +40,7 @@ HOST_ONLY_SETTINGS = {"lan_listener", "lan_port", "remote_jupyter", "agent_exec"
                       "attack_max_difficulty_open", "attack_post_notes", "attack_download_max_gb"}
 LIMITS = {"browser_session_idle_minutes": (5, 1440), "prove_attempts": (1, 64), "translate_attempts": (1, 10), "compile_timeout_s": (10, 1800),
           "agent_max_steps": (1, 200), "agent_max_seconds": (30, 7200), "lan_port": (1024, 65535),
+          "agent_first_token_s": (15, 1800), "agent_step_minutes": (1, 120),
           "tournament_contestants": (1, 6), "tournament_max_rounds": (0, 10), "tournament_max_minutes": (1, 240),
           "tournament_attempts_per_model": (1, 16), "claude_cap_proof_usd": (0, 100),
           "claude_cap_month_usd": (0, 1000), "conductor_cap_usd": (0, 100), "plan_max_depth": (1, 5),
@@ -165,6 +166,14 @@ class ServerContext:
         self.spawn(self._sweeper())
         if not self.demo:
             self.spawn(self.updates.maybe_check(self.settings.check_updates))
+        self.spawn(self._resume_interrupted())      # S-BM (D72): jobs a restart / an update interrupted
+
+    async def _resume_interrupted(self) -> None:
+        await asyncio.sleep(self.orchestrator.RESUME_DELAY)    # the listeners and the model catalogue first
+        try:
+            await self.orchestrator.resume_interrupted()
+        except Exception:  # noqa: BLE001 (never breaks the server)
+            log.exception("resume of interrupted jobs failed")
 
     def _make_brain(self) -> None:
         try:

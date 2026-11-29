@@ -31,6 +31,8 @@ def _kind(messages: list[dict]) -> str:
         return "fix_statement"
     if "Prover models failed to prove" in sys:
         return "fix_proof"
+    if "YOU write its decomposition" in sys:
+        return "cut"
     if "final coherence" in sys:
         return "final"
     if "cell of the user's notebook failed" in sys:

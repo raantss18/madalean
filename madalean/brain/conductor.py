@@ -42,13 +42,15 @@ from .providers.base import ProviderError
 CLAUDE = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
 TIER = {"claude-haiku-5-5": "haiku", "claude-sonnet-5-5": "sonnet", "claude-opus-5-5": "opus"}
 NAMES = {"claude-haiku-5-5": "Claude Haiku", "claude-sonnet-5-5": "Claude Sonnet", "claude-opus-5-5": "Claude Opus"}
-DECISIONS = ("plan", "fix", "final", "codefix", "texfix")     # codefix / texfix: Calcul and article (S-AN, D46)
+DECISIONS = ("plan", "fix", "final", "codefix", "texfix", "cut")     # codefix / texfix: Calcul and article (S-AN, D46)
+# cut (S-BM, D72): the decomposition of a hard target into lemmas, written BEFORE any tournament; Lean gates it
 # prior success of each tier per decision (before anything is measured here), worth PRIOR_N decisions
 PRIOR = {"plan": {"haiku": 0.55, "sonnet": 0.80, "opus": 0.90},
          "fix": {"haiku": 0.40, "sonnet": 0.75, "opus": 0.88},
          "final": {"haiku": 0.70, "sonnet": 0.85, "opus": 0.90},
          "codefix": {"haiku": 0.55, "sonnet": 0.82, "opus": 0.88},
-         "texfix": {"haiku": 0.60, "sonnet": 0.82, "opus": 0.88}}
+         "texfix": {"haiku": 0.60, "sonnet": 0.82, "opus": 0.88},
+         "cut": {"haiku": 0.40, "sonnet": 0.78, "opus": 0.88}}
 PRIOR_N = 4.0
 NEED = {"easy": 0.5, "medium": 0.8, "hard": 1.0}
 # expected seconds per decision before anything is measured here (real API, 2026-11-22: plan Haiku 7.5 s, Sonnet
@@ -57,12 +59,16 @@ LAT_PRIOR = {"plan": {"haiku": 7.5, "sonnet": 9.5, "opus": 10.0},
              "fix": {"haiku": 3.0, "sonnet": 3.5, "opus": 8.0},
              "final": {"haiku": 3.7, "sonnet": 3.6, "opus": 5.0},
              "codefix": {"haiku": 2.5, "sonnet": 3.5, "opus": 7.0},       # estimated (fakes only so far)
-             "texfix": {"haiku": 2.5, "sonnet": 3.5, "opus": 7.0}}
-OUT_TOKENS = {"plan": 900, "fix": 2500, "final": 450, "codefix": 700, "texfix": 500}   # expected output (cost)
-MAX_TOKENS = {"plan": 4000, "fix": 12000, "final": 2000, "codefix": 4000, "texfix": 3000}   # ceiling sent to the API
+             "texfix": {"haiku": 2.5, "sonnet": 3.5, "opus": 7.0},
+             "cut": {"haiku": 10.0, "sonnet": 25.0, "opus": 40.0}}     # estimated (fakes only so far)
+OUT_TOKENS = {"plan": 900, "fix": 2500, "final": 450, "codefix": 700, "texfix": 500, "cut": 2500}   # expected output (cost)
+MAX_TOKENS = {"plan": 4000, "fix": 12000, "final": 2000, "codefix": 4000, "texfix": 3000, "cut": 12000}   # ceiling sent to the API
 EFFORT = {"plan": {"easy": "low", "medium": "low", "hard": "medium"}, "fix": "medium", "final": "low",
-          "codefix": "low", "texfix": "low"}
+          "codefix": "low", "texfix": "low", "cut": "medium"}
 FIXES = ("fix", "codefix", "texfix")     # corrections: success = the checker's verdict (Lean, a run, a recompilation)
+CHECKED = FIXES + ("cut",)               # success recorded by the caller (a cut: when Lean accepts it)
+THINKING = ("fix", "cut")                # decisions that keep the model's thinking on
+CUT_TIERS = ("sonnet",)                  # S-BM (D72): the cut is Sonnet's job; Opus never plans, Haiku too weak
 CACHE_TTL = 280.0                 # a stable prefix used less than this ago is assumed warm (Anthropic: 5 min)
 FREE_MIN_REASONING = 0.6          # a free model directs only if it reasons at least this well (catalogue scale)
 CAP_STEP = 0.50                   # « continuer avec Claude (+0,50 $) ? »
@@ -98,6 +104,21 @@ FIX_CODE_SCHEMA = {"type": "object", "additionalProperties": False, "required": 
 FIX_LATEX_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["find", "replace", "what"],
                     "properties": {"find": {"type": "string"}, "replace": {"type": "string"},
                                    "what": {"type": "string"}}}
+CUT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["tracks", "what"],
+    "properties": {
+        "what": {"type": "string"},
+        "tracks": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["idea", "lemmas", "combination"],
+            "properties": {
+                "idea": {"type": "string"}, "combination": {"type": "string"},
+                "lemmas": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["name", "title", "statement", "why", "lean", "uses"],
+                    "properties": {"name": {"type": "string"}, "title": {"type": "string"},
+                                   "statement": {"type": "string"}, "why": {"type": "string"},
+                                   "lean": {"type": "string"},
+                                   "uses": {"type": "array", "items": {"type": "string"}}}}}}}}}}
 FINAL_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["consistent", "issues", "summary"],
     "properties": {"consistent": {"type": "boolean"}, "summary": {"type": "string"},
@@ -151,6 +172,14 @@ the excerpt of the file around it, and propose ONE minimal local change that mak
 meaning: find = an exact substring of the excerpt (copied character for character, without the line numbers, long
 enough to be unique), replace = its corrected text. Never add packages, \\input, file or shell commands, never define
 macros. Answer as JSON: find, replace, what (one short French sentence for the user: the error and the fix).""",
+    "cut": """You are the conductor of Madalean. Cheap automation and Mathlib did not close a Lean 4 + Mathlib theorem.
+Before any prover model works on it, YOU write its decomposition: a few lemmas, each a Lean statement strictly easier
+than the theorem, and the Lean combination that proves the theorem from them. Free prover models will then prove the
+lemmas one by one; Lean checks your cut first (every lemma statement compiles, the combination compiles with the
+lemmas assumed, no lemma restates the theorem). Choose lemmas a small model can prove alone: explicit witnesses for an
+existence, one inequality or one identity each, known Mathlib facts welcome. Do not prove the lemmas. When Lean
+rejected an earlier cut, or prover models failed on some lemmas, repair the cut using that feedback. Answer as JSON:
+tracks (the requested tracks), what (one short French sentence for the user: the idea of the cut).""",
     "final":"""You are the conductor of Madalean. Check the final coherence of a finished request: does the Lean
 statement say what the user's problem says, does the explanation explain THAT statement and match the Lean proof?
 Lean has already verified the proof (when it says so); do not re-judge Lean. Report only real mismatches (missing or
@@ -446,7 +475,7 @@ class Conductor:
         fresh = max(0, prompt_tokens - cached)
         write = 0 if warm else stable_tokens
         fresh -= write
-        out = OUT_TOKENS[decision] * (2 if decision == "fix" else 1)     # thinking at medium effort
+        out = OUT_TOKENS[decision] * (2 if decision in THINKING else 1)     # thinking at medium effort
         return (max(0, fresh) * p[0] + cached * p[2] + write * p[3] + out * p[1]) / 1e6
 
     def choose(self, decision: str, difficulty: str, *, mode: str, scope: str | None, prompt_tokens: int,
@@ -470,7 +499,9 @@ class Conductor:
                        f"{lat:.1f} s {'measured' if measured is not None else 'expected'}")
                 out.append(Choice(key, NAMES[mid], tier, True, est, u, why))
             out.sort(key=lambda c: c.utility, reverse=True)
-            if decision in FIXES and attempt >= 2:
+            if decision == "cut":
+                out = [c for c in out if c.tier in CUT_TIERS]
+            elif decision in FIXES and attempt >= 2:
                 out.sort(key=lambda c: c.tier != "opus")          # stable: Opus first, the rest by utility
             elif decision in FIXES:
                 out = [c for c in out if c.tier != "opus"] + [c for c in out if c.tier == "opus"]
@@ -592,7 +623,7 @@ class Conductor:
                 msgs.append({"role": "system", "content": request})
             if ch.paid:
                 msgs.append({"role": "user", "content": user_full})
-                extra = {"format": {"type": "json_schema", "schema": schema}, "thinking_off": decision != "fix",
+                extra = {"format": {"type": "json_schema", "schema": schema}, "thinking_off": decision not in THINKING,
                          "effort_force": EFFORT[decision] if isinstance(EFFORT[decision], str)
                          else EFFORT[decision].get(difficulty, "low")}
             else:
@@ -603,7 +634,7 @@ class Conductor:
             try:
                 res, secs, _first = await asyncio.wait_for(
                     self.brain.call_model(ch.key, "assistant", msgs, mode=mode, max_tokens=MAX_TOKENS[decision],
-                                          extra=extra), timeout=min(left, 180.0 if decision == "fix" else 90.0))
+                                          extra=extra), timeout=min(left, 180.0 if decision in THINKING else 90.0))
             except asyncio.TimeoutError:
                 tried.append(f"{ch.key}: timeout")
                 self.stats.record(ch.key, decision, False, time.monotonic() - t0)
@@ -627,7 +658,7 @@ class Conductor:
                 tried.append(f"{ch.key}: invalid answer")
                 self.stats.record(ch.key, decision, False, secs, usd)
                 continue
-            if decision not in FIXES:             # a correction's success is the checker's verdict (the caller)
+            if decision not in CHECKED:           # a correction's / a cut's success is the checker's verdict (the caller)
                 self.stats.record(ch.key, decision, True, secs, usd)
             return Reply(data, ch.key, ch.name, ch.tier, usd, secs, res.tokens_in, res.tokens_out, res.cache_read,
                          res.cache_write, tried)

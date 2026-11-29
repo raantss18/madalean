@@ -77,6 +77,11 @@ class Settings:
     informal_proof: bool = True             # natural-language proof (role explain)
     agent_max_steps: int = 24
     agent_max_seconds: int = 900
+    # S-BM (D72): an agent attempt whose model writes nothing for 90 s, or completes no Lean check for this many
+    # minutes, stops; the model is marked slow for the role (it comes back later) and the next one takes the slot
+    agent_first_token_s: int = 90
+    agent_step_minutes: int = 3
+    plan_first: bool = True                 # S-BM (D72): the strongest planner writes the cut before any tournament
     # proof tournament (S-J, docs/BRAIN.md §11): best models first, then races of untried models, all bounded
     # statement check and Mathlib-first search (S-K): before any proof search, bounded (≈ 1–3 min each)
     statement_check: bool = True            # « Vérifier l'énoncé »: fidelity (model) + truth probes (Lean)

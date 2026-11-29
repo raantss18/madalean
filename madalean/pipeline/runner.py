@@ -28,7 +28,7 @@ from .io import InfraError, LoopGuard, outer_cancelled
 from . import tournament as tourn
 from . import certificate as certstage
 from . import literature_hook
-from . import blackboard as BB, conductor_hook, decompose, faithful, gates, leancat, proofsteps
+from . import blackboard as BB, conductor_hook, decompose, faithful, gates, leancat, planfirst, proofsteps
 from .memory_hook import error_hint, memory_hint
 from .stagecache import StageCache, make_key, normalize_text
 
@@ -1200,6 +1200,14 @@ class DossierPipeline:
             tcfg = tourn.Config.from_settings(s)
             if getattr(job, "step_budget", 0):
                 tcfg.max_minutes = min(tcfg.max_minutes, float(job.step_budget))
+            if tcfg.enabled and planfirst.wanted(self, job, d, refine):
+                # S-BM (D72): the strongest planner writes the cut first, the free models prove its lemmas; the
+                # tournament keeps the rest of the stage's wall time
+                t0 = time.monotonic()
+                pre = await self._spending(job, d, planfirst.run(self, job, d, io, ws, statement, tcfg.max_minutes))
+                if pre is not None:
+                    return pre, "graph"
+                tcfg.max_minutes = max(5.0, tcfg.max_minutes - (time.monotonic() - t0) / 60.0)
             if tcfg.enabled:
                 # best model first, then races of untried models (S-J, pipeline/tournament.py): bounded, recorded
                 res, strategy, local_ok = await self._tournament(job, d, io, ws, statement, hint or req, refine,
@@ -1607,6 +1615,9 @@ class DossierPipeline:
             out = [tourn.Contestant(r.key, r.name or r.model_id, "agent", bool(r.paid)) for r in refs
                    if not r.local and r.provider != "huggingface" and (not r.paid or paid_ok or r.key == chosen)]
             out = [c for c in out if c.key == chosen or not lb.stalls(c.key, "prove")] or out     # D67
+            states = getattr(brain, "states", None)                                             # S-BM (D72)
+            if states is not None and hasattr(states, "slow_of"):
+                out = [c for c in out if c.key == chosen or not states.slow_of(c.key, "prove")[1]] or out
             if not pins:
                 out = out[:1]              # an agent that cannot be pinned to a model is one contestant (the router)
             out = conductor_hook.hook_of(job).lead(out)      # S-AI: the conductor's prover leads round 0
@@ -1715,6 +1726,8 @@ class DossierPipeline:
         def reinforce() -> list[tourn.Contestant]:     # Claude, final round, within the user's caps (S-M)
             if not pins or not hasattr(brain, "reinforcements"):
                 return []
+            if getattr(job, "plan_first", None):       # S-BM (D72): the paid model wrote the cut, it does not
+                return []                              # brute-force the proof
             out = [tourn.Contestant(r.key, r.name or r.model_id, "agent", True)
                    for r in brain.reinforcements("prove", job.mode, domain=domain)]
             reinforced.update(c.key for c in out)
@@ -1800,12 +1813,19 @@ class DossierPipeline:
         hint = (hint + "\n\n" + board.view(only or "")).strip()         # D67: what every earlier attempt left
         same = [0, ""]
 
+        watch = SlowWatch(self.settings)              # S-BM (D72): a slow model gives its slot to the next one
+
         async def check(code: str) -> dict:
             try:
                 assembled = board.assemble(statement, code)
             except leancheck.StatementError as e:
                 return {"ok": False, "feedback": str(e), "verdict": {"ok": False, "summary": str(e)}}
-            r = await io.check(leancheck.with_axiom_probe(assembled, name), ws, self.settings.compile_timeout_s, name)
+            watch.checking = True
+            try:
+                r = await io.check(leancheck.with_axiom_probe(assembled, name), ws, self.settings.compile_timeout_s,
+                                   name)
+            finally:
+                watch.checked()
             fb = "" if r.verdict.ok else leancheck.errors_for_feedback(r.code, r.verdict)
             if not r.verdict.ok and not r.infra_error:
                 board.record(assembled, fb, only or "")
@@ -1830,6 +1850,7 @@ class DossierPipeline:
             return sorted(out, key=lambda x: -x["score"])[:k]
 
         def on_chunk(ch: Chunk) -> None:
+            watch.chunk(ch)
             if ch.kind in ("text", "thinking", "tool_call", "tool_result", "info"):
                 self.ctx.bus.token(job.id, "proof", a.index, ch.text, ch.kind)
 
@@ -1853,10 +1874,22 @@ class DossierPipeline:
             if mcp_tools := agent_tools(self.ctx):
                 kw["extra_tools"] = mcp_tools
         try:
-            out = await fn(self.ctx.brain, self.ctx.retriever, statement=statement, workspace_key=ws.key, check=check,
-                           library_search=library_search, hint=hint, on_chunk=on_chunk, mode=job.mode,
-                           max_steps=self.settings.agent_max_steps,
-                           max_seconds=max_seconds or self.settings.agent_max_seconds, **kw)
+            out = await watch.run(fn(self.ctx.brain, self.ctx.retriever, statement=statement, workspace_key=ws.key,
+                                     check=check, library_search=library_search, hint=hint, on_chunk=on_chunk,
+                                     mode=job.mode, max_steps=self.settings.agent_max_steps,
+                                     max_seconds=max_seconds or self.settings.agent_max_seconds, **kw))
+        except SlowModel as e:                   # S-BM (D72): not a mathematical failure, the slot goes to the next
+            key = only or watch.model or ""
+            a.model = a.model or key
+            a.status, a.errors_text = "error", e.why
+            a.summary = msg("Modèle trop lent, remplacé : {why}", why=e.text())["text"]
+            stats.update(unavailable=True, slow=e.why, error=e.text())
+            io.update_attempt(a)
+            states = getattr(self.ctx.brain, "states", None)
+            if key and states is not None and hasattr(states, "mark_slow"):
+                states.mark_slow(key, "prove", e.why, e.waited)
+            log.info("job %s: %s too slow (%s), replaced", job.id, key or "?", e.text())
+            return None
         except BrainError as e:
             a.status, a.summary, a.errors_text = "error", msg("La génération a échoué.")["text"], str(e)
             a.model = a.model or (only or "")
@@ -2029,6 +2062,70 @@ class _RoundIO:
 
     def __getattr__(self, name):
         return getattr(self._io, name)
+
+
+class SlowModel(Exception):
+    def __init__(self, why: str, waited: float):
+        super().__init__(why)
+        self.why, self.waited = why, waited
+
+    def text(self) -> str:
+        return (msg("aucun mot en {s} s", s=int(self.waited)) if self.why == "first_token" else
+                msg("aucune vérification Lean en {m} min", m=round(self.waited / 60, 1)))["text"]
+
+
+class SlowWatch:
+    """S-BM (D72): one agent attempt is stopped when its model writes nothing for `agent_first_token_s` (90 s) after
+    the start, or completes no step (a Lean check) for `agent_step_minutes` (3) — the time Lean itself takes is not
+    counted. Only tokens of the model count (text, thinking, tool calls), not Madalean's own info lines."""
+    TICK = 1.0
+
+    def __init__(self, settings, clock=time.monotonic):
+        self.clock = clock
+        self.first_s = float(max(1.0, float(getattr(settings, "agent_first_token_s", 90) or 90)))
+        self.step_s = 60.0 * max(0.01, float(getattr(settings, "agent_step_minutes", 3) or 3))
+        self.t0 = self.last = clock()
+        self.first: float | None = None
+        self.checking = False
+        self.model = ""
+
+    def chunk(self, ch) -> None:
+        if ch.kind == "info" and isinstance(ch.data, dict) and ch.data.get("model") and \
+                ch.data.get("event") in ("model", "switch"):
+            self.model = str(ch.data["model"])
+            self.t0 = self.last = self.clock() if ch.data.get("event") == "switch" else self.t0
+            if ch.data.get("event") == "switch":
+                self.first = None          # the agent moved to another model: its own clocks start now
+        elif ch.kind in ("text", "thinking", "tool_call") and self.first is None:
+            self.first = self.clock()
+
+    def checked(self) -> None:
+        self.checking = False
+        self.last = self.clock()
+
+    def stalled(self) -> SlowModel | None:
+        now = self.clock()
+        if self.first is None and now - self.t0 > self.first_s:
+            return SlowModel("first_token", now - self.t0)
+        if not self.checking and now - self.last > self.step_s:
+            return SlowModel("no_step", now - self.last)
+        return None
+
+    async def run(self, work):
+        task = asyncio.ensure_future(work)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=self.TICK)
+                if done:
+                    return task.result()
+                if (e := self.stalled()) is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise e
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
 
 def _agent_fn():
