@@ -46,6 +46,8 @@ CATALOGUE_EVERY = 3600
 BACKOFF = {"busy": 300, "unreachable": 300, "bad_answer": 600}
 RECENT_DAYS = 7
 MAX_HISTORY = 500
+CHURN_MAX = 6                        # leases handed back without work per hour before the attack pauses
+CHURN_PAUSE = 6
 HOLD_READY_HOURS = 24               # a ready submission keeps its lease (beats) this long while waiting for « Envoyer »
 PROJECT_TITLE = "Left to Solve"
 KINDS = ("known", "counterexample", "open")
@@ -67,7 +69,7 @@ def reason_of(state: str, detail: str) -> str:
         return "no_github"
     if detail.startswith("workspace"):
         return "workspace"
-    if detail in ("catalogue", "desk_busy"):
+    if detail in ("catalogue", "desk_busy", "churn"):
         return "site"
     return "error" if detail else ""
 
@@ -150,6 +152,7 @@ class Attack:
         self.work: dict[str, asyncio.Task] = {}
         self.loop_task: asyncio.Task | None = None
         self.backoff_until = 0.0
+        self.pause_why = ""
         self.skip: dict[str, float] = {}          # problem -> until (proof_pending, refused)
         self._wake = asyncio.Event() if _loop_running() else None
 
@@ -301,8 +304,10 @@ class Attack:
             else:
                 self._set("setup", "workspace_" + self.wsm.state.get("state", "building"))
             return
+        if time.time() >= self.backoff_until:
+            self.pause_why = ""
         if time.time() < self.backoff_until:
-            self._set("paused", "desk_busy")
+            self._set("paused", self.pause_why or "desk_busy")
             return
         led = self._ledger()
         cap = float(s.attack_usd_per_day)
@@ -434,8 +439,19 @@ class Attack:
                 self.backoff_until = time.time() + BACKOFF.get(e.code, 120)
             log.info("desk next %s: %s", p["id"], e)
             return ""
-        prob = {**p, **{k: v for k, v in res["problem"].items() if v not in (None, "", [])}}
+        got = res["problem"]
         lease = res["lease"]
+        if got.get("id") != p["id"] or not upstream(got):
+            # live run 2026-11-28: asked for a crowded problem, the desk handed out one of its reduction steps (the site's
+            # own modules, which this workspace cannot build) — 2 640 leases taken and handed back in 3 h. Never again:
+            # hand it back at once, never ask for that problem again, and count it against the churn breaker.
+            self.skip[p["id"]] = self.skip[got.get("id", "")] = time.time() + 30 * 86400
+            with contextlib.suppress(D.DeskError):
+                await self.desk.release(lease, "other")
+            self._churn("substituted")
+            log.info("desk gave %s instead of %s: handed back", got.get("id"), p["id"])
+            return ""
+        prob = {**p, **{k: v for k, v in got.items() if v not in (None, "", [])}}
         self.leases[lease] = {"problem": prob, "since": time.time(), "last_beat": time.time(),
                               "last_note": res.get("last_note", ""), "role": res.get("role", ""),
                               "degraded": res.get("degraded", False), "phase": "brief", "kind": "",
@@ -445,6 +461,18 @@ class Attack:
         self.work[lease] = asyncio.create_task(self._work(lease), name=f"attack-{prob['id']}")
         self._publish()
         return lease
+
+    def _churn(self, why: str) -> None:
+        """A lease handed back without any work. More than CHURN_MAX in an hour → the attack pauses CHURN_PAUSE hours and
+        says why: taking and handing back problems in the user's name is noise for the site, never useful."""
+        now = time.time()
+        self.churn = [t for t in getattr(self, "churn", []) if now - t < 3600] + [now]
+        if len(self.churn) > CHURN_MAX:
+            self.backoff_until = now + CHURN_PAUSE * 3600
+            self.churn = []
+            self.pause_why = "churn"
+            log.warning("attack paused %d h: %d problems handed back without work in an hour (last: %s)",
+                        CHURN_PAUSE, CHURN_MAX + 1, why)
 
     async def _resume(self) -> None:
         """Leases persisted before a restart: their work starts again (the dossier is reused)."""
@@ -544,6 +572,7 @@ class Attack:
             if not ok:
                 await self._release(lease, "other", outcome="released")
                 self.skip[p["id"]] = time.time() + RECENT_DAYS * 86400
+                self._churn("module")
                 log.info("module %s not built: %s", p.get("module"), why)
                 return
             ws = self.wsm.workspace()

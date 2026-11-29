@@ -506,3 +506,14 @@ async def test_desk_reads_a_long_answer_to_its_end(aiohttp_server=None):
         assert p["id"] == "Erdos1.erdos_1"
     finally:
         await runner.cleanup()
+
+
+def test_churn_pauses_the_attack():
+    from madalean.attack import engine as E
+    a = E.Attack.__new__(E.Attack)
+    a.backoff_until, a.pause_why = 0.0, ""
+    for _ in range(E.CHURN_MAX):
+        a._churn("module")
+    assert a.backoff_until == 0.0
+    a._churn("substituted")
+    assert a.backoff_until > 0 and a.pause_why == "churn" and E.reason_of("paused", "churn") == "site"
