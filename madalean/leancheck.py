@@ -46,8 +46,10 @@ EXEC_RISKS = [
     (r"\b(unsafe|implemented_by|IO|EIO|BaseIO|System\.FilePath|IO\.Process|ST\.Ref)\b", "accès au système (IO, unsafe)"),
     (r"\bnative_decide\b|\bLean\.ofReduceBool\b", "code natif (native_decide)"),
     # `public import` / `meta import` (module system of recent Lean, S-BC) are imports too; FormalConjectures (D69):
-    # google-deepmind/formal-conjectures at the commit Left to Solve pins, only present in the « Attaque » workspace
-    (r"(?m)^\s*(?:(?:public|private|meta)\s+)*import\s+(?!(Mathlib|Aesop|Batteries|Std|Qq|ProofWidgets|Plausible|FormalConjectures|FormalConjecturesUtil)(\.|\s|$))",
+    # google-deepmind/formal-conjectures at the commit Left to Solve pins, only present in the « Attaque » workspace;
+    # OMAStatements / OMAReductions (D71): the site's own statements and reductions materialised there (each file
+    # screened by these same rules before it is copied)
+    (r"(?m)^\s*(?:(?:public|private|meta)\s+)*import\s+(?!(Mathlib|Aesop|Batteries|Std|Qq|ProofWidgets|Plausible|FormalConjectures|FormalConjecturesUtil|OMAStatements|OMAReductions)(\.|\s|$))",
      "import d'un module non autorisé"),
 ]
 
