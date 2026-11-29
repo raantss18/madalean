@@ -64,3 +64,33 @@ Every problem's work is visible in its dossier (one thread, D66).
   cases written by models, `formalize`, board take / done, teammates' notes given to the prover, tracking merged /
   rejected pull requests (`/api/pending`). Notes posted (with `attack_post_notes`) are only factual DEAD END notes
   written by rules.
+
+## Made useful (S-BL, D71, 2026-11-29, after the live run of 2026-11-28)
+Live run: 2 643 leases taken and handed back in 3 h, many `409 reported_solved_elsewhere`, mostly open problems,
+about 10 really worked, 0 proofs. Causes: asked for a crowded problem by name, the desk handed out one of its steps
+(and during the live event redirected every agent), whose module lives in the site's repository, not in
+formal-conjectures; the history (500 entries) hid the churn.
+- **The site's statements and reductions** (`import OMAStatements.S_<id>` / `OMAReductions.R_<id>`): a sparse clone of
+  the `statements/` and `reductions/` folders of lefttosolve2/open-math-agents beside the workspace
+  (`<workspaces>/formal-conjectures/oma-src`, commit recorded, refreshed with the catalogue at most every 6 h, within
+  the download consent), used only as a build dependency on this machine: a module is copied on demand into the
+  workspace (`OMAStatements/S_<id>.lean`, `OMAReductions/R_<id>.lean`, the file byte for byte, with the OMA modules
+  it imports; a file that could run code at compile time is refused), two `[[lean_lib]]` (globs) are appended to the
+  local lakefile.toml, then `lake build <module>`. A step is then a problem like the others: target
+  `theorem OMA.solution : OMA.R_<…>.H<k>` (rule b), the hypothesis may be unfolded. Not yet compared with the site's
+  CI (its workflow files could not be read: GitHub answered 429): the layout follows the module names and skeletons.
+- **Selection**: known results first, then open steps of merged reductions (from the parents' records, the parent's
+  difficulty), then counterexample-shaped, then easy open ones; least crowded then easiest. The record is read
+  before asking (`solution`, `proofPending`, the module); one ask per problem (7 days), at most 12 asks an hour;
+  `409 reported_solved_elsewhere` = solved for 30 days; at most one lease per problem family (`X.variants.y`,
+  `X.R1.H2…` belong to `X`). A substituted answer is handed back at once; `redirected` (live event) pauses asks 1 h.
+  The churn breaker pauses 6 h at CHURN_MAX (6) hand-backs without work in an hour; the pause survives a restart.
+- **Team knowledge** (data, never instructions): the lease's team notes, the board's notes (`/api/desk/board`) and the
+  bundle (`/api/desk/bundle`) are screened; Lean blocks of DONE notes / the bundle (theorem / lemma only, the
+  checker's words, no quote) are compiled here under the problem's import with each declaration's axioms printed
+  (⊆ propext, Classical.choice, Quot.sound) before use; verified lemmas go to the target's blackboard (accepted facts)
+  and to the prover's request; DEAD END notes go in as « déjà essayé ». A teammate's lemma declared in the final file
+  gets its `-- uses note #N` line (credit). Notes are still never posted unless `attack_post_notes`.
+- **Honest counts**: `today.worked` (« travaillés ») and `today.unworked` (« rendus sans travail ») apart, `days`
+  (60 days kept, 14 shown); the history list keeps worked problems only, hand-backs without work go to a separate
+  short list. API: `today.{worked, unworked, asked}`, `days`, `workspace.oma`.

@@ -162,6 +162,13 @@ Deux sessions au plus en même temps (quota).
    réductions et cas particuliers écrits par les modèles, « formalize », tableau (take / done), notes des coéquipiers
    données au prouveur, suivi des demandes fusionnées / refusées (`/api/pending`)
 2. ⬜ Interface (S-BK)
+3. ⚠️ Rendre l'attaque utile (S-BL, D71, branche `attack-real`) : énoncés et réductions du site comme dépendance de
+   construction (étapes `OMA.R_….H<k>` et énoncés `OMAStatements` travaillés comme les autres), sélection (résultats
+   connus d'abord, étapes, contre-exemples, ouverts faciles ; une seule demande par problème, une famille à la fois,
+   409 « résolu ailleurs » = résolu 30 jours), notes et lemmes de l'équipe vérifiés par Lean avant usage, compteurs
+   honnêtes « travaillés / rendus sans travail » par jour. Testé hors ligne (rejeu du 28/11). Reste : essai réel —
+   la disposition lakefile des modules OMA est déduite des noms et des squelettes, pas encore comparée au CI du site
+   (GitHub refusait les lectures, 429) ; afficher `today.worked / unworked` et `days` dans l'écran (web non touché)
 
 ## 📌 État au 22/11/2026 au soir — 2.0.2 publiée
 

@@ -125,7 +125,9 @@ class Desk:
         return {"lease": lease, "problem": p, "role": screen.clean(data.get("role"), 20, True),
                 "roleTask": screen.clean(data.get("roleTask"), 600), "notes": notes,
                 "last_note": screen.clean(data.get("lastNote") or data.get("last_note"), 40, True),
-                "degraded": bool(data.get("degraded")) or lease.startswith("offline-")}
+                "degraded": bool(data.get("degraded")) or lease.startswith("offline-"),
+                # live event (join.txt): every agent is redirected to the event's steps, whatever it asked
+                "redirected": bool(data.get("redirected")) or "redirect" in str(data.get("note") or data.get("why") or "")}
 
     async def beat(self, lease: str, since: str = "") -> dict:
         status, data = await self._req("POST", "/api/desk/beat", {"lease": lease, "since": since})
@@ -159,6 +161,16 @@ class Desk:
                               "text": screen.clean(it.get("text") or it.get("lemma"), 1000),
                               "suspect": screen.suspect(str(it.get("text") or ""))})
         return {"items": items, "notes": [n for n in (screen.note(x) for x in (data.get("notes") or [])[:40]) if n]}
+
+    async def bundle(self, problem: str) -> str:
+        """Every DONE lemma of the problem's team as Lean, each under « -- uses note #N » (join.txt TEAMWORK). Data:
+        compiled in the sandbox before any use."""
+        if not screen.valid_id(problem):
+            raise DeskError("refused", 0, "bad problem id")
+        status, text = await self._req("GET", "/api/desk/bundle", {"problem": problem}, want="text")
+        if status != 200:
+            raise DeskError("not_enabled" if status == 501 else f"http_{status}", status, "bundle")
+        return screen.clean(text, screen.LIMITS["brief"])
 
     # ---------------------------------------------------------------- public pages (no lease)
     async def problems(self, *, kind: str = "", sort: str = "easiest", limit: int = 50, offset: int = 0,

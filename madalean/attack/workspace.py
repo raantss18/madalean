@@ -8,11 +8,20 @@
 - Steps (each bounded, logged, shown as `step` / `progress`): git clone at the commit, the toolchain of its
   `lean-toolchain` (elan), `lake exe cache get` (Mathlib cache), `lake build FormalConjecturesUtil`. A problem's
   module is built on demand (`lake build <module>`) before its first check.
+- The site's own statements and reductions (S-BL, D71): `import OMAStatements.S_<id>` / `OMAReductions.R_<id>` are
+  the `statements/` and `reductions/` Lean files of lefttosolve2/open-math-agents, used ONLY as a build dependency on
+  this machine (never copied into Madalean's code): a sparse clone of those two folders (`<root>/oma-src`, about
+  0.2 GB, inside the download consent) refreshed with the catalogue at most every OMA_EVERY, its commit recorded; a
+  module is materialised on demand as `<workspace>/OMAStatements/S_<id>.lean` (resp. `OMAReductions/R_<id>.lean`),
+  the file byte for byte, with the OMA modules it imports, and two `[[lean_lib]]` entries (globs `OMAStatements.+`,
+  `OMAReductions.+`) appended to the local lakefile.toml; then `lake build <module>` as for formal-conjectures.
+  A file that could run code at compile time (leancheck.exec_risks) is refused.
 - What runs: git, elan and lake on the upstream project at the pinned commit (Apache-2.0, the code every Left to
   Solve agent builds); never a command taken from the site's text."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import shutil
@@ -29,7 +38,34 @@ KEY = "formal-conjectures"
 ESTIMATE_GB = 10.0
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 MODULE_RE = re.compile(r"^FormalConjectures(\.[A-Za-z0-9_«»]+)+$")
-STEP_TIMEOUT = {"clone": 1800, "toolchain": 1800, "cache": 3600, "build": 3600, "module": 1800}
+OMA_REPO = "https://github.com/lefttosolve2/open-math-agents"
+OMA_MODULE_RE = re.compile(r"^OMA(Statements\.S|Reductions\.R)_[A-Za-z0-9_]{1,240}$")
+OMA_DIRS = {"statements": ("OMAStatements", "S_"), "reductions": ("OMAReductions", "R_")}
+OMA_EVERY = 6 * 3600                  # the site's statements / reductions refreshed at most this often
+OMA_LIBS = (
+    "\n# Madalean (D71): the site's statements and reductions, materialised on demand\n"
+    "[[lean_lib]]\nname = \"OMAStatements\"\nglobs = [\"OMAStatements.+\"]\n[lean_lib.leanOptions]\nwarn.sorry = false\n\n"
+    "[[lean_lib]]\nname = \"OMAReductions\"\nglobs = [\"OMAReductions.+\"]\n[lean_lib.leanOptions]\nwarn.sorry = false\n")
+STEP_TIMEOUT = {"clone": 1800, "toolchain": 1800, "cache": 3600, "build": 3600, "module": 1800, "oma": 1800}
+
+
+def oma_module(path: str) -> str:
+    """`statements/oeis-a000041.lean` → `OMAStatements.S_oeis_a000041`; `reductions/A.b.R1.lean` →
+    `OMAReductions.R_A_b_R1` (every non-alphanumeric character of the id becomes `_`, as join.txt says)."""
+    folder, _, name = path.partition("/")
+    if folder not in OMA_DIRS or not name.endswith(".lean") or "/" in name:
+        return ""
+    lib, pre = OMA_DIRS[folder]
+    return f"{lib}.{pre}" + re.sub(r"[^A-Za-z0-9]", "_", name[:-5])
+
+
+def module_kind(module: str) -> str:
+    """fc | oma | '' (a module this workspace cannot build)."""
+    if MODULE_RE.match(module or ""):
+        return "fc"
+    if OMA_MODULE_RE.match(module or ""):
+        return "oma"
+    return ""
 
 
 MEASURE_EVERY = 10.0
@@ -98,6 +134,14 @@ class WorkspaceManager:
             self.state.update(state="ready", commit=(self.root / "current").read_text().strip())
         self._modules: set[str] = set()
         self._done = 0
+        self.oma_root = self.root / "oma-src"
+        self.oma: dict = {"commit": "", "t": 0.0, "error": "", "files": 0}
+        self.oma_task: asyncio.Task | None = None
+        self._oma_index: dict[str, str] = {}
+        with contextlib.suppress(OSError):                    # the clone left by the last run serves until refreshed
+            head = (self.oma_root / ".git" / "HEAD").read_text().strip()
+            if COMMIT_RE.match(head):
+                self.oma["commit"] = head
 
     def workspace(self) -> Workspace | None:
         return current_workspace(self.root)
@@ -107,7 +151,9 @@ class WorkspaceManager:
         MEASURE_EVERY s; the toolchain, kept by elan, is not counted) against the stated estimate (`estimated`)."""
         total = int(ESTIMATE_GB * 1e9)
         done = total if self.state["state"] == "ready" and not self.state.get("building") else self._done
-        return {**self.state, "progress": {"done_bytes": min(done, total), "total_bytes": total, "estimated": True}}
+        return {**self.state, "progress": {"done_bytes": min(done, total), "total_bytes": total, "estimated": True},
+                "oma": {"commit": self.oma.get("commit", ""), "files": self.oma.get("files", 0),
+                        "error": self.oma.get("error", "")}}
 
     async def _measure(self, path: Path) -> None:
         while True:
@@ -202,13 +248,116 @@ class WorkspaceManager:
         finally:
             meter.cancel()
 
+    # ---------------------------------------------------------------- the site's statements and reductions
+    def oma_ready(self) -> bool:
+        return bool(self.oma.get("commit")) and bool(self._oma_index or self._index_oma())
+
+    def ensure_oma(self, now: float | None = None) -> str:
+        """Refresh the sparse clone of the site's statements / reductions (at most every OMA_EVERY), in the
+        background, only once the formal-conjectures workspace is ready (the download consent covers it)."""
+        now = time.time() if now is None else now
+        if self.workspace() is None:
+            return "none"
+        if self.oma_task is not None and not self.oma_task.done():
+            return "building"
+        if self.oma.get("commit") and now - float(self.oma.get("t", 0)) < OMA_EVERY:
+            return "ready"
+        self.oma_task = asyncio.create_task(self._refresh_oma(), name="attack-oma")
+        return "building"
+
+    async def _refresh_oma(self) -> None:
+        vcs = shutil.which("git") or "git"
+        env = self._env()
+        src = self.oma_root
+        try:
+            if not (src / ".git").exists():
+                if src.exists():
+                    await asyncio.to_thread(shutil.rmtree, src, True)
+                await self._run("oma", [vcs, "clone", "--filter=blob:none", "--no-checkout", "--depth", "1",
+                                        OMA_REPO, str(src)], self.root, env)
+                await self._run("oma", [vcs, "sparse-checkout", "set", "--no-cone", "/statements/", "/reductions/"],
+                                src, env)
+                ref = "origin/HEAD"
+            else:
+                await self._run("oma", [vcs, "fetch", "--filter=blob:none", "--depth", "1", "origin", "main"], src, env)
+                ref = "FETCH_HEAD"
+            await self._run("oma", [vcs, "-c", "advice.detachedHead=false", "checkout", "--force", ref], src, env)
+            rc, out = await self.runner([vcs, "rev-parse", "HEAD"], src, 60, env)
+            commit = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
+            if not COMMIT_RE.match(commit):
+                raise RuntimeError("oma: commit illisible")
+            self._oma_index = {}
+            self.oma = {"commit": commit, "t": time.time(), "error": "", "files": len(self._index_oma())}
+            self._modules = {m for m in self._modules if not m.startswith("OMA")}    # rebuilt from the new files
+            log.info("site statements / reductions at %s (%d files)", commit[:12], self.oma["files"])
+        except Exception as e:  # noqa: BLE001 (said; the formal-conjectures problems go on)
+            log.warning("site statements / reductions: %s", e)
+            self.oma = {**self.oma, "t": time.time(), "error": str(e)[:300]}
+        self.on_change(self.public())
+
+    def _index_oma(self) -> dict[str, str]:
+        idx: dict[str, str] = {}
+        for folder in OMA_DIRS:
+            d = self.oma_root / folder
+            if d.is_dir():
+                for f in d.iterdir():
+                    m = oma_module(f"{folder}/{f.name}")
+                    if m:
+                        idx[m] = f"{folder}/{f.name}"
+        self._oma_index = idx
+        return idx
+
+    def has_module(self, module: str) -> bool:
+        """Can this workspace build `module` now (formal-conjectures, or a file of the site's recorded commit)?"""
+        k = module_kind(module)
+        return k == "fc" or (k == "oma" and self.oma_ready() and module in self._oma_index)
+
+    def _materialise(self, ws: Workspace, module: str, seen: set[str] | None = None) -> str:
+        """Copy the module's file (and the OMA modules it imports) into the workspace; '' or why not."""
+        seen = set() if seen is None else seen
+        if module in seen:
+            return ""
+        seen.add(module)
+        rel = (self._oma_index or self._index_oma()).get(module)
+        if not rel:
+            return f"module {module} absent du dépôt du site (commit {self.oma.get('commit', '')[:12]})"
+        text = (self.oma_root / rel).read_text(encoding="utf-8", errors="replace")
+        from .. import leancheck
+        risks = leancheck.exec_risks(text)
+        if risks:
+            return f"{rel} refusé : " + ", ".join(risks)
+        lib, _, name = module.partition(".")
+        dest = ws.path / lib / f"{name}.lean"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists() or dest.read_text(encoding="utf-8", errors="replace") != text:
+            dest.write_text(text, encoding="utf-8")
+        for imp in re.findall(r"(?m)^import\s+(OMA\S+)\s*$", text):
+            if not OMA_MODULE_RE.match(imp):
+                return f"{rel} : import {imp[:80]} inconnu"
+            why = self._materialise(ws, imp, seen)
+            if why:
+                return why
+        lf = ws.path / "lakefile.toml"
+        if lf.exists() and 'name = "OMAStatements"' not in lf.read_text(encoding="utf-8"):
+            with open(lf, "a", encoding="utf-8") as f:
+                f.write(OMA_LIBS)
+        return ""
+
     async def build_module(self, module: str) -> tuple[bool, str]:
-        """`lake build <module>` in the ready workspace, once per module (oleans the checks import)."""
+        """`lake build <module>` in the ready workspace, once per module (oleans the checks import). A module of the
+        site's own statements / reductions is materialised first (see the module docstring)."""
         ws = self.workspace()
-        if ws is None or not MODULE_RE.match(module or ""):
+        kind = module_kind(module)
+        if ws is None or not kind:
             return False, "module"
         if module in self._modules:
             return True, ""
+        if kind == "oma":
+            if not self.oma_ready():
+                return False, "oma_pending"
+            why = await asyncio.to_thread(self._materialise, ws, module)
+            if why:
+                return False, why[:300]
         lake = str(ws.sysroot / "bin" / "lake") if ws.sysroot else "lake"
         try:
             await self._run("module", [lake, "build", module], ws.path, self._env())

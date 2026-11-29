@@ -1536,6 +1536,45 @@
 - FreeLLMAPI (user request; v0.16.43 in Docker, 127.0.0.1:3011, ~/GitHub/freellmapi): keyed provider, concrete models
   only (no `auto` / `fusion`), at most 60, AI Horde excluded, refused in local mode although its host is loopback.
 
+## D71 — « Attaque » made useful: the site's own modules, selection, team knowledge, honest counts (S-BL, 2026-11-29, docs/ATTACK.md)
+- Evidence (live run 2026-11-28, state.json and the journal): 2 643 leases taken and handed back in 3 h; asking a
+  crowded problem by name gave one of its steps (`OMAReductions.R_…`, `OMAStatements.S_…`: the site's repository,
+  not formal-conjectures), and during the live event the desk redirected every agent whatever it asked; many
+  `proof_pending (409) reported_solved_elsewhere`; 92 of the first 100 « known » problems listed are solved; ~10
+  problems really worked, 0 proofs; the 500-entry history showed only « released / other ».
+- **Workspace**: the `statements/` and `reductions/` folders of lefttosolve2/open-math-agents as a sparse clone beside
+  the formal-conjectures workspace, commit recorded, refreshed with the catalogue (≤ every 6 h), inside the download
+  consent; a module is copied on demand into `OMAStatements/` / `OMAReductions/` of the workspace with its OMA
+  imports, two globbed `[[lean_lib]]` appended to the local lakefile.toml, `lake build <module>`. Only a build
+  dependency on the user's machine: no file of that repository is copied into Madalean (the user's rule; the
+  repository now shows LICENSE / NOTICE files, not relied upon). Each file passes `leancheck.exec_risks` first;
+  `OMAStatements` / `OMAReductions` join the import allow-list. Rejected: building the site's whole tree (35 000
+  files, most never needed); copying their tools (`oma.sh`, `check.sh`). Not verified against the site's CI: its
+  workflow files could not be read (GitHub 429 on every read that day) — the layout follows the module names and the
+  skeletons the desk writes.
+- **Steps**: target `theorem OMA.solution : OMA.R_<…>.H<k>` (rule b); the hypothesis is a definition, so using /
+  unfolding it is allowed (the upstream rule bans only the module's sorry declarations); no refutation form.
+- **Selection**: tiers known → step (open steps read from the parents' records, parent's difficulty, ≤ max + 20) →
+  counterexample-shaped → open ≤ max; then least crowded, easiest. The record is read before every ask; one ask per
+  problem (7 days), ≤ 12 asks an hour, one lease per family; 409 reported_solved_elsewhere = solved 30 days; skip /
+  asked / pause persisted. A substituted answer is handed back at once (both ids skipped 30 days), `redirected`
+  pauses asks 1 h; the churn breaker now pauses AT CHURN_MAX (6) hand-backs without work in an hour. Rejected:
+  working a substituted step (we did not choose it; during the event they are the hardest open steps).
+- **Team knowledge**: notes (lease, board) and the bundle are data — screened (suspect ones dropped), bounded; a Lean
+  block is used only if it declares only theorems / lemmas, passes the checker's words and no-quote rules, and a fresh
+  Lean under the problem's import accepts it with axioms ⊆ the three allowed (each declaration's axioms printed).
+  Verified lemmas → the dossier's blackboard (D67, accepted facts) and the prover's request; DEAD END notes → the
+  blackboard's failed approaches and « déjà essayé » in the request. A teammate's lemma in the final file gets its
+  `-- uses note #N` line. Still nothing posted to the site unless `attack_post_notes`.
+- **Honest counts**: per day `worked` / `unworked` / `asked` / `refused` (60 days, never capped); history = worked
+  problems only; hand-backs without work in a separate short list.
+- Fixed in passing: the dossier event of a ready file passed `kind=` twice (TypeError, logged only).
+- Verified offline: tests/test_attack_real.py (replay of the live run: a desk that substitutes steps and answers 409
+  reported_solved_elsewhere → zero repeated asks, ≤ CHURN_MAX hand-backs, counters, restart keeps asks / skips /
+  pause; redirected → one hand-back then a pause; selection order and families; step target and rules; team notes
+  checked with a stub Lean, board seeded, credit line; OMA modules materialised with a fake git / lake, risky file
+  refused). Untested live: the sparse clone and `lake build` of real OMA modules, real teammates' code, real models.
+
 ## D70 — « Problèmes ouverts »: the attack on Left to Solve in the web UI (S-BK, 2026-11-28, contract docs/ATTACK.md / D69)
 - One screen `/attaque` (logo menu « Problèmes ouverts », a Home card only while `attack_enabled`), one settings
   section `/reglages/problemes-ouverts`. Web only: the server (S-BJ) is built in parallel against the same contract, so

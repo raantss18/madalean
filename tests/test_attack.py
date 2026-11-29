@@ -172,6 +172,12 @@ class FakeWS(WorkspaceManager):
         self.modules.append(module)
         return True, ""
 
+    def ensure_oma(self, now=None):
+        return "ready"
+
+    def has_module(self, module):
+        return True
+
 
 async def cx_producer(req, seconds):
     """Stands in for Sage: an honest bounded search on small values (only the toy's shape is supported)."""
@@ -303,10 +309,11 @@ async def test_off_by_default_then_setup_states(tmp_path, monkeypatch):
 
 
 async def test_counterexample_to_sent_pull_request(tmp_path, monkeypatch):
-    async with setup(tmp_path, monkeypatch, attack_enabled=True, attack_parallel=1) as (ctx, a, st, gh, wsm):
+    probs = {k: v for k, v in catalogue().items() if k != KNOWN_ID}    # D71: a known result would go first
+    async with setup(tmp_path, monkeypatch, probs, attack_enabled=True, attack_parallel=1) as (ctx, a, st, gh, wsm):
         ctx.keys.set("github", "ghp_fake")
         await settle(a)
-        assert st["leases"] == {"L1": CX_ID}                 # least crowded first; the open one only for its shape
+        assert st["leases"] == {"L1": CX_ID}                 # the open one only for its counterexample shape
         subs = a.subs.public()
         assert len(subs) == 1, (a.history, [e.text for d in ctx.repo.list() for e in d.events][-6:])
         s = subs[0]
@@ -375,9 +382,9 @@ async def test_beats_410_stop_and_restart(tmp_path, monkeypatch):
     async with setup(tmp_path, monkeypatch, attack_enabled=True) as (ctx, a, st, gh, wsm):
         ctx.keys.set("github", "ghp_fake")
         prob = {"id": CX_ID, "title": "Toy 1", "kind": "open"}
-        a.leases = {"L7": {"problem": prob, "since": 0, "last_beat": 0, "phase": "waiting_send", "ready_since": time.time()},
+        a.leases = {"L7": {"problem": prob, "since": 0, "last_beat": 0, "phase": "waiting_send", "ready_since": time.time(), "worked": True},
                     "L8": {"problem": {**prob, "id": "Toy2.hard"}, "since": 0, "last_beat": time.time(),
-                           "phase": "waiting_send", "ready_since": time.time()}}
+                           "phase": "waiting_send", "ready_since": time.time(), "worked": True}}
         a.save()
         b = E.Attack(ctx, ws_manager=wsm, desk_factory=a.desk_factory)         # a restart: the leases come back
         assert set(b.leases) == {"L7", "L8"}
@@ -440,6 +447,7 @@ async def test_release_with_notes_only_when_allowed(tmp_path, monkeypatch):
         ctx.settings.attack_post_notes = True
         a.history.clear()
         a.skip.clear()
+        a.asked.clear()                                       # D71: one ask per problem otherwise
         await settle(a)
         notes = [c for c in st["calls"] if c[1] == "/api/desk/note"]
         assert len(notes) == 1 and notes[0][4].startswith("DEAD END: Madalean")
@@ -475,10 +483,13 @@ def test_plan_and_pr_body():
 
 
 def test_live_run_fixes_2026_11_28():
-    from madalean.attack.engine import upstream
-    assert upstream({"id": "Erdos1160.erdos_1160.variants.sum"}) and not upstream({"id": "oeis-a000009"})
-    assert not upstream({"id": "x.y", "module": "OMAStatements.S_oeis_a000009"})
-    assert upstream({"id": "x", "module": "FormalConjectures.ErdosProblems.«1160»"})
+    from madalean.attack.engine import buildable
+    # D71: the site's own statements and reductions are buildable too; an unknown module is decided on the record
+    assert buildable({"id": "Erdos1160.erdos_1160.variants.sum"}) and buildable({"id": "oeis-a000009"})
+    assert buildable({"id": "x.y", "module": "OMAStatements.S_oeis_a000009"})
+    assert buildable({"id": "x.R1.H1", "module": "OMAReductions.R_x_R1"})
+    assert buildable({"id": "x", "module": "FormalConjectures.ErdosProblems.«1160»"})
+    assert not buildable({"id": "x", "module": "Evil.Module"}) and not buildable({"id": "x", "module": "OMAStatements.S_a b"})
 
 
 async def test_desk_reads_a_long_answer_to_its_end(aiohttp_server=None):
@@ -512,7 +523,7 @@ def test_churn_pauses_the_attack():
     from madalean.attack import engine as E
     a = E.Attack.__new__(E.Attack)
     a.backoff_until, a.pause_why = 0.0, ""
-    for _ in range(E.CHURN_MAX):
+    for _ in range(E.CHURN_MAX - 1):
         a._churn("module")
     assert a.backoff_until == 0.0
     a._churn("substituted")

@@ -56,6 +56,7 @@ class Target:
     reduction_ns: str = ""
     sorry_decls: list[str] = field(default_factory=list)     # the module's declarations still `sorry` upstream
     module_defs: list[str] = field(default_factory=list)     # definitions of the upstream module (answer rule)
+    step: bool = False                # a step: the target is the hypothesis `OMA.R_….H<k>` itself (a def, not sorry)
 
 
 def _sig(skel: str, name: str) -> str:
@@ -67,10 +68,12 @@ def target_of(problem: dict, brief: str = "") -> Target | None:
     skel = problem.get("skeleton") or ""
     first = next((l for l in skel.split("\n") if l.strip()), "")
     m = re.search(r"type_of% @([^\s)]+)", skel) or re.search(r"type_of% @([^\s)]+)", problem.get("disproofSkeleton") or "")
-    if not first.startswith("import ") or m is None:
+    # a step (join.txt rule b): « theorem OMA.solution : OMA.R_<…>.H<k> », the hypothesis of a merged reduction
+    st = re.search(r"(?m)^theorem OMA\.solution :\s*(OMA\.R_[A-Za-z0-9_]+\.H\d+)\s*:= by", skel) if m is None else None
+    if not first.startswith("import ") or (m is None and st is None):
         return None
-    t = Target(problem["id"], m.group(1), first, _sig(skel, "OMA.solution"),
-               _sig(problem.get("disproofSkeleton") or "", "OMA.disproof"))
+    t = Target(problem["id"], (m or st).group(1), first, _sig(skel, "OMA.solution"),
+               _sig(problem.get("disproofSkeleton") or "", "OMA.disproof"), step=st is not None)
     ph = re.search(r"placeholder ([^\s;)]+) := sorry", skel)
     if ph or re.search(r"(?m)^\s*\S+ = OMA\.answer →", t.solution_sig):
         t.answer = True
@@ -219,7 +222,8 @@ def _upstream(code: str, t: Target, out: list) -> None:
 
     def used(d: str) -> bool:      # `X` itself, not a longer name `X.variants.y` (proved variants are fine)
         return re.search(rf"(?<![\w'!?₀-₉.]){re.escape(d)}(?![\w'!?₀-₉.])", rest) is not None
-    banned = [t.decl] + [d for d in t.sorry_decls if d != t.placeholder]
+    # a step's hypothesis is a definition (unfolding it is the proof): only the module's sorry declarations are banned
+    banned = ([] if t.step else [t.decl]) + [d for d in t.sorry_decls if d != t.placeholder and d != t.decl]
     hit = [d for d in banned if used(d)]
     short = [d.split(".", 1)[1] for d in banned if "." in d]
     hit += [d for d in short if d and used(d) and d not in hit]

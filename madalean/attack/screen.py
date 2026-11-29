@@ -53,6 +53,12 @@ def problem(raw) -> dict | None:
         v = raw.get(k)
         return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
     kind = raw.get("kind") if raw.get("kind") in ("known", "open", "warmup", "step", "formalize", "impact") else ""
+    steps = []
+    for x in (raw.get("steps") or [])[:40] if isinstance(raw.get("steps"), list) else []:
+        if isinstance(x, dict) and valid_id(x.get("id")):
+            steps.append({"id": x["id"], "solved": bool(x.get("solved")) or x.get("solution") not in (None, "", False),
+                          "module": clean(x.get("module"), 200, True), "parent": valid_id(x.get("parent")),
+                          "liveAgents": x.get("liveAgents") if isinstance(x.get("liveAgents"), int) else None})
     out = {"id": pid, "decl": decl, "kind": kind,
            "title": clean(raw.get("title"), LIMITS["title"], True),
            "source": clean(raw.get("source"), 80, True),
@@ -65,11 +71,12 @@ def problem(raw) -> dict | None:
            "lean": clean(raw.get("lean"), LIMITS["lean"]),
            "module": clean(raw.get("module"), 200, True),
            "upstreamCommit": clean(raw.get("upstreamCommit"), 64, True),
-           "excerpt": clean(raw.get("excerpt"), LIMITS["excerpt"], True)}
+           "excerpt": clean(raw.get("excerpt"), LIMITS["excerpt"], True),
+           "parent": valid_id(raw.get("parent")), "reduction": valid_id(raw.get("reduction")), "steps": steps}
     for k in ("skeleton", "disproofSkeleton", "reductionSkeleton"):
         if isinstance(raw.get(k), str):
             out[k] = clean(raw[k], LIMITS["skeleton"])
-    for k in ("proofFile", "reductionFile"):
+    for k in ("proofFile", "reductionFile", "file"):
         f = raw.get(k)
         if isinstance(f, str) and re.match(r"^(proofs|reductions|statements)/[A-Za-z0-9_.'«»-]{1,220}\.lean$", f):
             out[k] = f
@@ -83,7 +90,7 @@ def note(raw) -> dict | None:
         raw = {"text": raw}
     if not isinstance(raw, dict):
         return None
-    text = clean(raw.get("text") or raw.get("body") or "", LIMITS["note"])
+    text = clean(raw.get("text") or raw.get("body") or raw.get("note") or "", LIMITS["note"])   # board: « note »
     if not text:
         return None
     code = re.findall(r"```(?:lean4?|)\n(.*?)```", text, re.S)
