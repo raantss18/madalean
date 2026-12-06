@@ -205,3 +205,16 @@ async def test_proved_modulo_admitted_is_never_verified(tmp_path, ws):
         assert parent.extra["conditional_proof"]["verdict"] == "superseded"
         pub = (await (await s.get(base)).json())["plan"]
         assert pub["verdict"]["state"] == "proved" and pub["verdict"]["verified"] is True
+
+
+def test_gate_file_hoists_imports_of_the_context():
+    """Live run 2026-12-06: a Left to Solve step imports its own module; the gate dropped it (`Unknown identifier H1`)."""
+    from madalean.research import proofplan as PP
+    code, spans = PP.gate_file("import OMAReductions.R_X\n\ndef a := 1", "OMA.solution", ": OMA.R_X.H1",
+                               [{"lemmas": [], "combination": "sorry"}], equiv=False)
+    lines = code.split("\n")
+    assert lines.index("import OMAReductions.R_X") < lines.index("set_option maxHeartbeats 400000")
+    assert code.count("import OMAReductions.R_X") == 1 and "def a := 1" in code
+    for kind, _ti, _li, a, b in spans:          # spans still point at their own text
+        if kind == "context":
+            assert lines[a - 1] == "def a := 1"

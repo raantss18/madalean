@@ -942,6 +942,11 @@ class Attack:
             task = self.ctx.orchestrator.tasks.get(job.id)
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
+        if getattr(self.ctx.orchestrator, "stopping", False) or (job is not None and job.error == "interrupted"):
+            # live run 2026-12-06: a reboot cut the proof search and the lease went back as « too_hard ». A restart
+            # is not a failure: the lease stays, `_resume` starts the work again after the restart.
+            log.info("attack work on %s interrupted by a restart: lease kept", p.get("id"))
+            return
         d = self.ctx.repo.get(d.id) or d
         if not d.proof_is_current:
             await self._fail(lease, r, t, "too_hard", "the proof search found no proof Lean accepts")

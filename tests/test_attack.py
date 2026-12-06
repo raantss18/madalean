@@ -528,3 +528,24 @@ def test_churn_pauses_the_attack():
     assert a.backoff_until == 0.0
     a._churn("substituted")
     assert a.backoff_until > 0 and a.pause_why == "churn" and E.reason_of("paused", "churn") == "site"
+
+
+async def test_restart_during_the_proof_keeps_the_lease(tmp_path, monkeypatch):
+    """Live run 2026-12-06: a reboot cut the proof search and the lease went back to the site as « too_hard »."""
+    probs = {KNOWN_ID: catalogue()[KNOWN_ID]}
+    async with setup(tmp_path, monkeypatch, problems=probs, attack_enabled=True, attack_parallel=1) as \
+            (ctx, a, st, gh, wsm):
+        ctx.keys.set("github", "ghp_fake")
+        submit = ctx.orchestrator.submit
+
+        def interrupted(did, plan, **kw):
+            job = submit(did, plan, **kw)
+            ctx.orchestrator.stopping = True             # the server is going down: the job is cut before any proof
+            asyncio.get_running_loop().create_task(ctx.orchestrator.cancel(job.id))
+            return job
+        ctx.orchestrator.submit = interrupted
+        await settle(a)
+        await wait_idle(ctx)
+        assert st["released"] == [] and list(a.leases) == ["L1"]
+        assert not [h for h in a.history if h.get("reason") == "too_hard"]
+        ctx.orchestrator.stopping = False

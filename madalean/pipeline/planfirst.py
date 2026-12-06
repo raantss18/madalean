@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 
 from ..i18n import msg
@@ -75,6 +76,13 @@ async def plan(pipe, job, d, ws, statement: str, feedback: str = "", attempt0: i
     if parts is None:
         return None
     context, pname, psig = parts
+    imports = [ln.strip() for ln in (statement or "").split("\n") if re.match(r"\s*import\s", ln)]
+    if imports:          # the step's own module (Left to Solve): kept for the gate, see PP.gate_file
+        context = "\n".join(imports) + ("\n\n" + context if context else "")
+        if any(" OMA" in ln for ln in imports):
+            context += ("\n-- The target is a definition of the imported module: unfold it. Names declared `private`"
+                        "\n-- there cannot be referenced from here (live run 2026-12-06: `cost`): never write them;"
+                        "\n-- state lemmas about the unfolded statement, or with your own local copy of the definition.")
     planner = PP.Planner(pipe.ctx, None)
     lang = getattr(pipe.settings, "language", "fr") or "fr"
     for i in range(GATE_TRIES):

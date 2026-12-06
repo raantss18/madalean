@@ -401,7 +401,16 @@ def gate_file(context: str, parent_name: str, parent_sig: str, tracks: list[dict
               closers: bool = False, exact: bool = False, statements: bool = True) -> tuple[str, list[tuple]]:
     """Lean file + spans [(kind, track_index, lemma_index, first_line, last_line)] (1-based, inclusive).
     kinds: lemma (stated with sorry), comb (combination), close (cheap closers), dn/up (equivalence probes)."""
-    out = [leancheck.GOEDEL_HEADER.rstrip("\n") + "\n"]
+    # live run 2026-12-06: a Left to Solve step's statement imports its own module (`import OMAReductions.R_…`);
+    # import lines carried in the context go to the top, after the standard header, or Lean never sees `H1`.
+    imports = [ln.strip() for ln in context.split("\n") if re.match(r"\s*import\s", ln)]
+    context = "\n".join(ln for ln in context.split("\n") if not re.match(r"\s*import\s", ln))
+    head = leancheck.GOEDEL_HEADER
+    if imports:
+        std = [ln for ln in head.split("\n") if ln.startswith("import ")]
+        extra = [ln for ln in dict.fromkeys(imports) if ln not in std]
+        head = "\n".join(std + extra) + "\n" + "\n".join(ln for ln in head.split("\n") if not ln.startswith("import "))
+    out = [head.rstrip("\n") + "\n"]
     spans: list[tuple] = []
     line = out[0].count("\n") + 1
 
