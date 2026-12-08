@@ -52,6 +52,10 @@ log = get("attack")
 TICK = 20.0
 BEAT_EVERY = 6 * 60                 # join.txt: every 7 minutes at most
 CATALOGUE_EVERY = 3600
+KNOWN_SCAN_EVERY = 6 * 3600              # the whole known list (≈ 90 pages of 100)
+SCAN_PAGES = 8                           # pages read per tick
+SCAN_MAX = 20000
+STEP_MAX_DAY = 5                         # steps of reductions taken a day (0 proofs out of 95, 2026-12-06/08)
 BACKOFF = {"busy": 300, "unreachable": 300, "bad_answer": 600}
 RECENT_DAYS = 7
 MAX_HISTORY = 500
@@ -432,21 +436,51 @@ class Attack:
                 self.ctx._fixed_workspaces.append(ws)
 
     async def _refresh_catalogue(self) -> None:
-        if time.time() - float(self.catalogue.get("t", 0)) < CATALOGUE_EVERY and self.catalogue.get("items"):
+        """Open problems every CATALOGUE_EVERY; the WHOLE list of known results every KNOWN_SCAN_EVERY, SCAN_PAGES
+        pages a tick (the desk's ≥ 3 s between requests keeps beats on time), only the unsolved ones kept.
+        Live run 2026-12-08: the first 300 known results read (277 solved) hid 302 unsolved ones out of 8 823, and
+        the attack spent three days on reduction steps instead (0 proofs out of 95)."""
+        now = time.time()
+        cat = self.catalogue
+        scan = cat.get("scan") if isinstance(cat.get("scan"), dict) else {}
+        due_open = now - float(cat.get("t", 0)) >= CATALOGUE_EVERY or not cat.get("items")
+        due_scan = bool(scan) or now - float(cat.get("known_t", 0)) >= KNOWN_SCAN_EVERY
+        if not due_open and not due_scan:
             return
-        items: list[dict] = []
-        commit = self.catalogue.get("commit", "")
+        commit = cat.get("commit", "")
+        known = cat.get("known") if isinstance(cat.get("known"), list) else \
+            [p for p in cat.get("items", []) if p.get("kind") == "known"]
+        opened = cat.get("open") if isinstance(cat.get("open"), list) else \
+            [p for p in cat.get("items", []) if p.get("kind") == "open"]
         try:
-            for kind, offset in (("known", 0), ("known", 100), ("known", 200), ("open", 0)):
-                res = await self.desk.problems(kind=kind, sort="easiest", limit=100, offset=offset)
-                items += res["items"]
-                commit = res["commit"] or commit
+            if due_open:
+                res = await self.desk.problems(kind="open", sort="easiest", limit=100, offset=0)
+                opened, commit = res["items"], res["commit"] or commit
+                cat["t"] = now
+            if due_scan:
+                off, found = int(scan.get("offset") or 0), list(scan.get("found") or [])
+                done = False
+                for _ in range(SCAN_PAGES):
+                    res = await self.desk.problems(kind="known", sort="easiest", limit=100, offset=off)
+                    commit = res["commit"] or commit
+                    found += [p for p in res["items"] if not (p.get("solved") or p.get("proofPending"))]
+                    off += 100
+                    if len(res["items"]) < 100 or (res["total"] and off >= res["total"]) or off >= SCAN_MAX:
+                        done = True
+                        break
+                if done:
+                    known = list({p["id"]: p for p in found}.values())
+                    cat["known_t"], cat["scan"] = now, {}
+                    log.info("catalogue: %d unsolved known results", len(known))
+                else:
+                    cat["scan"] = {"offset": off, "found": found}
         except D.DeskError as e:
             log.info("catalogue refresh failed: %s", e)
             self.backoff_until = time.time() + BACKOFF.get(e.code, 120)
-            return
-        self.catalogue = {"t": time.time(), "commit": commit, "items": items, "details": self.catalogue.get("details", {}),
-                          "steps": self.catalogue.get("steps", {})}
+            if not cat.get("items"):
+                return
+        self.catalogue = {**cat, "commit": commit, "known": known, "open": opened, "items": known + opened,
+                          "details": cat.get("details", {}), "steps": cat.get("steps", {})}
         self.save()
 
     def _candidates(self) -> list[dict]:
@@ -476,6 +510,8 @@ class Attack:
             d = p.get("difficulty")
             if k == "step":
                 if "open" not in kinds and "known" not in kinds:
+                    continue
+                if (getattr(self, "days", None) or {}).get(today(), {}).get("steps", 0) >= STEP_MAX_DAY:
                     continue
                 if d is not None and d > maxd + 20:
                     continue
@@ -599,6 +635,8 @@ class Attack:
                               "degraded": res.get("degraded", False), "phase": "brief", "kind": "",
                               "notes": res.get("notes", [])[:20], "dossier_id": "", "job": ""}
         self._day()["taken"] += 1
+        if p.get("kind") == "step":
+            self._day()["steps"] = self._day().get("steps", 0) + 1
         self.save()
         self.work[lease] = asyncio.create_task(self._work(lease), name=f"attack-{prob['id']}")
         self._publish()

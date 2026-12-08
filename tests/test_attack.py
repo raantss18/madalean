@@ -549,3 +549,34 @@ async def test_restart_during_the_proof_keeps_the_lease(tmp_path, monkeypatch):
         assert st["released"] == [] and list(a.leases) == ["L1"]
         assert not [h for h in a.history if h.get("reason") == "too_hard"]
         ctx.orchestrator.stopping = False
+
+
+async def test_catalogue_reads_every_known_page_a_few_per_tick(tmp_path, monkeypatch):
+    """Live run 2026-12-08: only the first 300 known results were read (277 solved); 302 unsolved ones were hidden."""
+    async with setup(tmp_path, monkeypatch) as (ctx, a, st, gh, wsm):
+        calls = []
+
+        class Pages:
+            async def problems(self, *, kind="", sort="easiest", limit=100, offset=0, q=""):
+                calls.append((kind, offset))
+                if kind == "open":
+                    return {"total": 1, "commit": "", "items": [{"id": "O1", "kind": "open", "solved": False}]}
+                n = 2350
+                items = [{"id": f"K{i}", "kind": "known", "solved": i % 50 != 7, "proofPending": False}
+                         for i in range(offset, min(offset + limit, n))]
+                return {"total": n, "commit": "", "items": items}
+        a.desk = Pages()
+        a.catalogue = {}
+        per_tick = []
+        for _ in range(3):
+            n0 = len(calls)
+            await a._refresh_catalogue()
+            per_tick.append(sum(1 for k, _o in calls[n0:] if k == "known"))
+        assert per_tick == [E.SCAN_PAGES] * 3
+        known = [p["id"] for p in a.catalogue["known"]]
+        assert len(known) == 47 and "K2307" in known and not a.catalogue["scan"]
+        assert [o for k, o in calls if k == "known"] == list(range(0, 2400, 100))
+        assert {p["id"] for p in a.catalogue["items"]} == set(known) | {"O1"}
+        n = len(calls)
+        await a._refresh_catalogue()
+        assert len(calls) == n                                           # nothing due before the next scan

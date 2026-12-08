@@ -189,6 +189,9 @@ def test_selection_order_family_and_record():
     a.leases = {"L1": {"problem": {"id": "K1.k.variants.b"}}}
     a.asked = {"oeis-a2.R1.H1": time.time()}
     assert [p["id"] for p in a._candidates()] == ["K2.k", "O1.o"]          # one lease per family; one ask each
+    a.asked = {}
+    a.days = {E.today(): {"steps": E.STEP_MAX_DAY}}                        # the day's steps are used up
+    assert [p["id"] for p in a._candidates()] == ["K2.k", "O1.o"]
     assert E.family("oeis-a2.R1.H1") == "oeis-a2" and E.family("K1.k.variants.b") == "K1.k"
 
 
