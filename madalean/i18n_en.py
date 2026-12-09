@@ -1147,6 +1147,7 @@ EN.update({
     'Modèle indisponible : {why}': 'Model unavailable: {why}',
     'Modèle payant dans le tournoi : {name} (coût estimé : au plus {cost} $ par essai).':
         'Paid model in the tournament: {name} (estimated cost: at most {cost} $ per attempt).',
+    '{name} cherche la preuve en premier.': '{name} looks for the proof first.',
     'Renfort payant : {name} entre au tournoi car les modèles gratuits ont échoué (plafonds : {cap_p} $ pour cette '
     'preuve, {cap_m} $ par mois).':
         'Paid reinforcement: {name} joins the tournament because the free models failed (caps: {cap_p} $ for this '

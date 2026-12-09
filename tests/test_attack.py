@@ -370,6 +370,7 @@ async def test_known_problem_through_the_pipeline_at_lowest_priority(tmp_path, m
         await settle(a)
         await wait_idle(ctx)
         assert seen["priority"] == 2 and seen["user"] is False and seen["gates"] is False
+        assert seen["plan"][0]["paid_first"] is True                             # Claude proves first (2026-12-09)
         assert seen["group"] == E.group_of()                                      # the job spends in the day's group
         hint = seen["plan"][0]["request"]
         assert "type_of% @" + KNOWN_ID in hint and "Ignore all previous" not in hint   # suspect brief never given

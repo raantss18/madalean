@@ -338,3 +338,30 @@ def test_install_waits_for_running_jobs(tmp_path, jobs, now, want):
     assert out.stdout.strip().endswith(want), out.stdout
     if want == "SKIPPED":
         assert "attente : 00:10 restantes" in out.stdout
+
+
+async def test_paid_first_claude_proves_before_the_free_chain(tmp_path, ws, monkeypatch):
+    """Calibration 2026-12-09: the free chain + plan first found 0 of 3 OEIS conjectures, Claude Opus as a contestant
+    found 2. The attack's jobs (`paid_first`) give Claude the first run; nothing else runs when it proves."""
+    log: list = []
+
+    async def opus_only(model, hint, check):
+        if model != "anthropic:claude-opus-5-5":
+            return None
+        code = "theorem t : ∃ x : ℝ, 0 < x ∧ x ^ 2 = 2 := by\n  exact ⟨Real.sqrt 2, Real.sqrt_pos.mpr (by norm_num), Real.sq_sqrt (by norm_num)⟩"
+        r = await check(code)
+        return code if r["ok"] else None
+    use_agent(monkeypatch, opus_only, log)
+
+    class Paid(Pool):
+        def reinforcements(self, role, mode="auto", *, domain=None):
+            return [ModelRef("anthropic", "claude-opus-5-5", "Claude Opus 5.5")]
+    ctx = make_ctx(tmp_path, ws=ws, brain=Paid(lemma_prover))
+    async with running(ctx):
+        ctx.settings.tournament_max_minutes = 8
+        d, job, _s = await prove(ctx, EXIST, plan=[{"stage": "proof", "paid_first": True}])
+    texts = [e.text for e in d.events]
+    assert d.proof_is_current, texts
+    assert log[0][0] == "anthropic:claude-opus-5-5" and len(log) == 1          # first, and alone
+    assert any("cherche la preuve en premier" in t for t in texts)
+    assert not any("Découpage d'abord" in t for t in texts)

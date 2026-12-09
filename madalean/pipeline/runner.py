@@ -398,6 +398,7 @@ class DossierPipeline:
                     job.step_flags = {k: bool(step.get(k)) for k in ("force", "learn")}   # « Prouver quand même », Apprendre
                     b = step.get("budget_minutes")           # D67: an explicit budget for an open problem
                     job.step_budget = b if isinstance(b, int) and not isinstance(b, bool) else 0
+                    job.paid_first = bool(step.get("paid_first"))   # the attack: Claude proves first (2026-12-09)
                     if stage == "proof" and step.get("force"):
                         gates.force(d)                       # explicit approval of the statement (D65)
                     if gates.active(self, job, d):
@@ -1196,6 +1197,10 @@ class DossierPipeline:
                                                                    proofsteps.OPEN["wall_s"], proofsteps.OPEN))
             return res or ProveResult(False), "graph"
         local_ok = True              # may the local prover still run? (S-T: only offline or when no online model could)
+        if strategy == "agent" and refine is None and getattr(job, "paid_first", False):
+            pre = await self._spending(job, d, self._paid_first(job, d, io, ws, statement, hint or req))
+            if pre is not None and pre.ok:
+                return pre, "agent"
         if strategy == "agent":
             tcfg = tourn.Config.from_settings(s)
             if getattr(job, "step_budget", 0):
@@ -1262,6 +1267,31 @@ class DossierPipeline:
             self._record(res.model, "prove", d, ok=res.ok, attempts=len(res.attempts), seconds=res.seconds,
                          lean_errors=sum(1 for x in res.attempts if x.status == "rejected" and x.code))
         return res, strategy
+
+    async def _paid_first(self, job: Job, d: Dossier, io: JobIO, ws, statement: str, hint: str) -> ProveResult | None:
+        """The paid reinforcement (Claude) proves FIRST, one agent run within the caps, before the free chain.
+        Calibration 2026-12-09: on 3 OEIS conjectures solved by others, the free chain + plan first found 0; Claude
+        Opus as a contestant found 2 in 3-4 min each. Never in local mode; None when no paid model may run."""
+        brain = self.ctx.brain
+        if job.mode == "local" or not hasattr(brain, "reinforcements"):
+            return None
+        from ..brain.leaderboard import domain_of
+        refs = brain.reinforcements("prove", job.mode, domain=domain_of(statement + "\n" + (d.understood or d.problem
+                                                                                               or "")))
+        if not refs:
+            return None
+        ref = refs[0]
+        await self.event(d, job, "info", "{name} cherche la preuve en premier.", name=ref.name or ref.model_id)
+        st: dict = {}
+        res = await self._agent(job, d, io, ws, statement,
+                                (hint + "\n\n" + getattr(job, "mathlib_hint", "") + "\n\n"
+                                 + getattr(job, "literature_hint", "")).strip(), only=ref.key, stats=st)
+        if isinstance(getattr(job, "tried_steps", None), list):
+            job.tried_steps.append({"what": "models", "models": [ref.name or ref.key], "n": 1})
+        if res is not None and res.ok:
+            return res
+        await self._harvest(job, d, io, ws)
+        return None
 
     async def _spending(self, job: Job, d: Dossier, work):
         from ..brain.spend import SPEND_SCOPE

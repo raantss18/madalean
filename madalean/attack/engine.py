@@ -970,7 +970,8 @@ class Attack:
             if not d.proof_is_current:
                 from ..orchestrator import DossierBusy
                 try:
-                    job = self.ctx.orchestrator.submit(d.id, [{"stage": "proof", "request": hint}], user=False,
+                    job = self.ctx.orchestrator.submit(d.id, [{"stage": "proof", "request": hint, "paid_first": True}],
+                                                       user=False,
                                                        gates=False, priority=2)
                 except DossierBusy as e:
                     job = e.job
