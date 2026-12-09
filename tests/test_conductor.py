@@ -454,3 +454,21 @@ async def test_cancel_stops_conductor_and_tasks(tmp_path):
     assert job.state == "cancelled" and hook.plan_task.done()
     assert b.ledger.scope_caps == {} and not conductor_hook.ASKS
     await ctx.stop()
+
+
+async def test_request_cap_never_exceeds_the_cap_per_proof(tmp_path):
+    """Calibration 2026-12-09: the conductor's 1 $ replaced the user's 0.40 $ per proof (0.91 $ spent)."""
+    b = _brain(tmp_path, settings={"conductor_cap_usd": 1.0})
+    ctx = await _ctx(tmp_path, b)
+    ctx.settings.conductor_cap_usd = 1.0
+    ctx.settings.claude_cap_proof_usd = 0.0
+    ctx.settings.mode = "auto"
+    d, job = await create_dossier(ctx, {"problem": PROBLEM})
+    for _ in range(200):
+        if job.conductor:
+            break
+        await asyncio.sleep(0.02)
+    assert job.conductor["cap"] == 0.0
+    await ctx.orchestrator.cancel(job.id)
+    await wait_idle(ctx, 60)
+    await ctx.stop()

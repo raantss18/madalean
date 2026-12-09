@@ -60,7 +60,8 @@ def available(ctx, mode: str) -> cmod.Conductor | None:
 def _request(ctx, c: cmod.Conductor, scope: str) -> dict:
     r = REQUESTS.get(scope)
     if r is None:
-        r = {"cap": float(getattr(ctx.settings, "conductor_cap_usd", 1.0) or 0.0), "declined": False}
+        r = {"cap": min(float(getattr(ctx.settings, "conductor_cap_usd", 1.0) or 0.0),
+                        float(getattr(ctx.settings, "claude_cap_proof_usd", 1.0) or 0.0)), "declined": False}
         REQUESTS[scope] = r
         while len(REQUESTS) > MAX_REQUESTS:
             old, _v = REQUESTS.popitem(last=False)

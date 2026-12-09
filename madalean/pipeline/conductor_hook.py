@@ -94,7 +94,10 @@ class Hook:
         self.scope = f"{d.id}:{job.id}"
         self.claude = bool(conductor.claude_models(job.mode))
         self.declined = False
-        self.cap = float(getattr(pipeline.settings, "conductor_cap_usd", 1.0) or 0.0)
+        # the request's cap never exceeds the user's cap per proof (calibration 2026-12-09: the conductor's 1 $
+        # replaced a 0.40 $ cap per proof, 0.91 $ spent); only an explicit « continuer » raises it past that
+        self.cap = min(float(getattr(pipeline.settings, "conductor_cap_usd", 1.0) or 0.0),
+                       float(getattr(pipeline.settings, "claude_cap_proof_usd", 1.0) or 0.0))
         self.assign: dict[str, str] = {}
         self.hints: dict[str, str] = {}
         self.plan_task: asyncio.Task | None = None
