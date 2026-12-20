@@ -17,7 +17,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   flutter_secure_storage: ^11.2.0
-  http: ^1.6.0
+  http: ^1.7.0
   intl: any
   mobile_scanner: ^7.5.0
   shared_preferences: ^2.5.6
